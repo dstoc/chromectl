@@ -128,9 +128,13 @@ class TabReader {
   }
 }
 
-// Each row contains an int32, a UUID and a boolean. Even 8192 rows fit one native frame.
+// Even with two five-digit dimensions per row, 8192 windows fit one native frame.
 const MAX_WINDOWS = 8192;
 const NORMAL_WINDOWS = {populate: false, windowTypes: ["normal"]};
+
+function validDimension(value) {
+  return Number.isInteger(value) && value > 0 && value <= 65_535;
+}
 
 class WindowObserver {
   keys = new Map();
@@ -190,7 +194,12 @@ class WindowObserver {
             typeof window.focused !== "boolean") throw new RequestError("unavailable", "Invalid normal window.");
         const key = this.keys.get(window.id) ?? crypto.randomUUID();
         keys.set(window.id, key);
-        windows.push({window_id: window.id, key, focused: window.focused});
+        const row = {window_id: window.id, key, focused: window.focused};
+        if (validDimension(window.width) && validDimension(window.height)) {
+          row.width = window.width;
+          row.height = window.height;
+        }
+        windows.push(row);
         if (window.focused) focusedIds.push(window.id);
       }
       if (Date.now() >= deadline) throw timeout;

@@ -288,6 +288,28 @@ test("window samples request only normal unpopulated windows and distinguish foc
   assert.notEqual((await response(port, 5)).result.focus_epoch, back.focus_epoch);
 });
 
+test("window sizes are optional and resizing preserves the reference and focus epoch", async () => {
+  const window = normalWindow(14, true);
+  const {ports: [port]} = startWorker({}, {getAll: () => [window]});
+  acknowledge(port);
+  let id = 2;
+  async function observe() {
+    windowRequest(port, ++id);
+    return (await response(port, id)).result;
+  }
+  const initial = await observe();
+  const [identity] = initial.windows;
+  for (const [width, height] of [[960, 640], [1100, 720], [65_535, 1]]) {
+    Object.assign(window, {width, height});
+    assert.deepEqual(await observe(), {...initial, windows: [{...identity, width, height}]});
+  }
+  for (const [width, height] of [[null, 720], [960, undefined], ["960", 720], [0, 720],
+                                 [960, -1], [960.5, 720], [960, 65_536]]) {
+    Object.assign(window, {width, height});
+    assert.deepEqual(await observe(), initial);
+  }
+});
+
 test("window identity ends on removal, reused IDs and connection replacement", async () => {
   const {ports, windowApi, runNextTimer} = startWorker({}, {getAll: () => [normalWindow(14, true)]});
   const [port] = ports;

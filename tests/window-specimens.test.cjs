@@ -16,6 +16,7 @@ test('windows and opt-in focus receipts share window identity within one connect
   const {cli, profile} = sandbox(t);
   const windows = ['windows', '--json'];
   assert.deepEqual(await cli(windows, 1), specimen('not_connected'));
+  let dimensions = {};
   let key = secondKey;
   let requested = true;
   const host = await profile((request, reply) => {
@@ -23,7 +24,10 @@ test('windows and opt-in focus receipts share window identity within one connect
       case 'windows':
         assert.deepEqual(request.params, {});
         assert.ok(Number.isSafeInteger(request.deadline_ms));
-        return reply({result: {focus_epoch: firstEpoch, windows: [secondWindow, {...firstWindow, title: "private fixture", url: "about:blank"}]}});
+        return reply({result: {
+          focus_epoch: firstEpoch,
+          windows: [secondWindow, {...firstWindow, ...dimensions, title: "private fixture", url: "about:blank"}],
+        }});
       case 'tabs':
         return reply(page([{...tab('Synthetic'), window_id: 7}]));
       case 'focus_window':
@@ -59,6 +63,8 @@ test('windows and opt-in focus receipts share window identity within one connect
     warnings: snapshot.warnings.map(w => ({...w, profile_id: ids.get(w.profile_id)}))};
   }
   assert.deepEqual(normalize(snapshot), example);
+  dimensions = {width: 1280, height: 720};
+  assert.deepEqual(normalize(await cli(windows)), specimen('windows-with-dimensions'));
 
   const {tabs} = await cli(['--profile', host.id, 'tabs', '--json']);
   const action = ['focus', tabs[0].tab_ref, '--window-receipt', '--json'];
@@ -75,6 +81,7 @@ test('windows and opt-in focus receipts share window identity within one connect
   assert.deepEqual(await cli(action, 1), specimen('unavailable'));
 
   silent = true;
+  dimensions = {};
   const partial = await cli(windows);
   assert.equal(partial.warnings[0].profile_id, other.id);
   assert.deepEqual(normalize(partial), specimen('windows-partial'));
@@ -101,4 +108,28 @@ test('an empty observation remains a success when another profile sends invalid 
     assert.equal(list.warnings[0].profile_id, invalid.id);
     assert.equal(list.warnings[0].code, 'unavailable');
   }
+});
+
+test('optional window dimensions must form a pair of positive 16-bit integers', async t => {
+  const {cli, profile} = sandbox(t);
+  let dimensions = {};
+  await profile((_, reply) => reply({result: {
+    focus_epoch: firstEpoch, windows: [{...firstWindow, ...dimensions}],
+  }}));
+  const args = ['windows', '--json'];
+  const plain = await cli(args);
+  for (dimensions of [
+    {width: 800}, {height: 600}, {width: null, height: 600},
+    {width: 0, height: 600}, {width: 800, height: -1}, {width: 800, height: 1.5},
+    {width: '800', height: 600}, {width: 800, height: false},
+    {width: 65536, height: 600}, {width: 800, height: 65536},
+  ]) {
+    assert.deepEqual(await cli(args), plain);
+  }
+  const expectedWindow = plain.profiles[0].windows[0];
+  dimensions = {width: 1, height: 65535};
+  const snapshot = await cli(args);
+  assert.deepEqual(snapshot, {...plain, profiles: [{
+    ...plain.profiles[0], windows: [{...expectedWindow, ...dimensions}],
+  }]});
 });
