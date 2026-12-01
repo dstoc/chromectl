@@ -3,16 +3,6 @@ name: release-please
 on:
   push:
     branches: [main]
-  workflow_dispatch:
-    inputs:
-      draft_tag:
-        description: Existing draft release tag to repair (for example, v0.1.0)
-        required: true
-        type: string
-      publish:
-        description: Publish the draft after verifying the Linux archive
-        default: false
-        type: boolean
 
 permissions:
   contents: write
@@ -25,70 +15,34 @@ concurrency:
 
 jobs:
   release:
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: googleapis/release-please-action@v4
         id: release
-        if: github.event_name == 'push'
-
-      - name: Select the draft to package
-        id: draft
-        if: github.event_name == 'workflow_dispatch' || steps.release.outputs.release_created == 'true'
-        shell: bash
-        env:
-          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.draft_tag || steps.release.outputs.tag_name }}
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
-          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v4
-        if: steps.draft.outputs.tag != ''
+        if: steps.release.outputs.release_created == 'true'
         with:
-          ref: refs/tags/${{ steps.draft.outputs.tag }}
+          ref: refs/tags/${{ steps.release.outputs.tag_name }}
+          persist-credentials: false
 
-      - name: Build, verify and attach the Linux binary
-        if: steps.draft.outputs.tag != ''
+      - name: Build, upload and publish draft
+        if: steps.release.outputs.release_created == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ steps.draft.outputs.tag }}
+          TAG: ${{ steps.release.outputs.tag_name }}
           TARGET: x86_64-unknown-linux-gnu
         run: |
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
           rustup toolchain install
           cargo build --release --locked --target "$TARGET" --bin chromectl
           asset="chromectl-$TAG-$TARGET.tar.gz"
           tar czf "$asset" -C "target/$TARGET/release" chromectl
-          verify_archive() {
-            local scratch
-            scratch="$(mktemp -d)"
-            test "$(tar tzf "$1")" = chromectl
-            tar xzf "$1" -C "$scratch"
-            test "$("$scratch/chromectl" --version)" = "chromectl ${TAG#v}"
-            cmp "$scratch/chromectl" "target/$TARGET/release/chromectl"
-            rm -rf "$scratch"
-          }
-          verify_archive "$asset"
-          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
-          if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fx "$asset"; then
-            mkdir -p attached
-            gh release download "$TAG" --pattern "$asset" --dir attached
-            verify_archive "attached/$asset"
-          else
-            gh release upload "$TAG" "$asset"
-            gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fx "$asset"
-          fi
-
-      - name: Publish the verified draft
-        if: steps.draft.outputs.tag != '' && (github.event_name == 'push' || inputs.publish)
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ steps.draft.outputs.tag }}
-        run: |
+          test "$(tar tzf "$asset")" = chromectl
+          scratch="$(mktemp -d)"
+          tar xzf "$asset" -C "$scratch"
+          test "$("$scratch/chromectl" --version)" = "chromectl ${TAG#v}"
+          gh release upload "$TAG" "$asset"
+          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fx "$asset"
           gh release edit "$TAG" --tag "$TAG" --draft=false
