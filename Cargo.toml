@@ -1,0 +1,8 @@
+[package]
+name = "chromectl"
+version = "0.0.0"
+edition = "2024"
+description = "Local command-line access to Chrome through a companion extension"
+license = "MIT"
+repository = "https://github.com/dstoc/chromectl"
+publish = false
