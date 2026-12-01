@@ -1,4 +1,5 @@
 use crate::{sessions, synced, transport, windows};
+use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -19,6 +20,14 @@ const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 struct Profile {
     profile_id: String,
     profile_label: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ConnectedProfile {
+    #[serde(flatten)]
+    profile: Profile,
+    #[serde(skip)]
+    connection_version: Option<Version>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -167,7 +176,7 @@ fn read_tabs(profile: &str, deadline: Instant) -> Result<Vec<Tab>, Problem> {
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Rows {
-    Profiles(Vec<Profile>),
+    Profiles(Vec<ConnectedProfile>),
     #[serde(rename = "profiles")]
     WindowProfiles(Vec<windows::Profile>),
     Tabs(Vec<Tab>),
@@ -191,17 +200,24 @@ struct Snapshot {
     warnings: Vec<Warning>,
 }
 
-fn read_status(profile: &str, deadline: Instant) -> Result<Vec<Profile>, Problem> {
+fn read_status(profile: &str, deadline: Instant) -> Result<Vec<ConnectedProfile>, Problem> {
     #[derive(Deserialize)]
     struct Status {
         #[serde(deserialize_with = "Option::deserialize")]
         profile_label: Option<String>,
     }
     let result = request(profile, "status", json!({}), deadline)?;
+    let connection_version = result["connection_version"]
+        .as_str()
+        .filter(|value| value.len() <= 128)
+        .and_then(|value| Version::parse(value).ok());
     let status: Status = serde_json::from_value(result).map_err(|_| Problem::Unavailable)?;
-    Ok(vec![Profile {
-        profile_id: profile.to_owned(),
-        profile_label: status.profile_label,
+    Ok(vec![ConnectedProfile {
+        profile: Profile {
+            profile_id: profile.to_owned(),
+            profile_label: status.profile_label,
+        },
+        connection_version,
     }])
 }
 
@@ -347,8 +363,20 @@ impl Snapshot {
                 if profiles.is_empty() {
                     writeln!(out, "No connected Chrome profiles.")?;
                 }
-                for profile in profiles {
-                    writeln!(out, "{}", profile.profile_id)?;
+                let cli_version =
+                    Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package version");
+                for connection in profiles {
+                    let id = &connection.profile.profile_id;
+                    writeln!(out, "{id}")?;
+                    match &connection.connection_version {
+                        Some(running) if running.cmp_precedence(&cli_version).is_lt() => eprintln!(
+                            "{id}: Chrome connection {running} is older than chromectl {cli_version}. Run `chromectl install`, then Reload chromectl in this Chrome profile."
+                        ),
+                        None => eprintln!(
+                            "{id}: Running Chrome connection version unavailable. If you upgraded, run `chromectl install`, then Reload chromectl in this Chrome profile."
+                        ),
+                        _ => {}
+                    }
                 }
             }
         }

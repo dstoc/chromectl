@@ -21,6 +21,8 @@ The host registration allows only `chrome-extension://fbebcdbjhhaapckapokefcblie
 
 ## Query connected profiles
 
+After upgrading the CLI, run `chromectl status` to check the running connections. If a profile still uses an older version, run `chromectl install`. Then open `chrome://extensions` and choose **Reload** on the chromectl card in each participating profile. Installing the files alone leaves an existing connection running.
+
 ```sh
 chromectl status --json
 chromectl tabs --json
