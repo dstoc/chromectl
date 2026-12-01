@@ -124,6 +124,16 @@ pub fn install() -> Result<(), Box<dyn Error>> {
         "worker.js",
         include_bytes!("../extension/worker.js"),
     )?;
+    write_file(
+        &extension,
+        "permissions.js",
+        include_bytes!("../extension/permissions.js"),
+    )?;
+    write_file(
+        &extension,
+        "permissions.html",
+        include_bytes!("../extension/permissions.html"),
+    )?;
     write_file(&extension, "manifest.json", &manifest)?;
     write_file(&hosts, &format!("{HOST}.json"), &registration)?;
 

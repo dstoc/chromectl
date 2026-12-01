@@ -1,4 +1,4 @@
-use crate::transport;
+use crate::{sessions, transport};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -51,6 +51,7 @@ struct Page {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum Problem {
     NotConnected,
+    PermissionDenied,
     Timeout,
     Unavailable,
 }
@@ -59,6 +60,10 @@ impl Problem {
     pub(crate) fn detail(self) -> (&'static str, &'static str) {
         match self {
             Self::NotConnected => ("not_connected", "No matching Chrome profile is connected."),
+            Self::PermissionDenied => (
+                "permission_denied",
+                "Recently closed sessions are disabled for this Chrome profile.",
+            ),
             Self::Timeout => (
                 "timeout",
                 "The Chrome profile did not respond before the deadline.",
@@ -82,7 +87,7 @@ impl From<io::Error> for Problem {
     }
 }
 
-fn request(
+pub(crate) fn request(
     profile: &str,
     method: &str,
     params: Value,
@@ -95,7 +100,14 @@ fn request(
     if let Some(result) = reply.get_mut("result") {
         return Ok(result.take());
     }
-    Err(match reply["error"]["code"].as_str() {
+    let error = &reply["error"];
+    let session_method = matches!(method, "recent" | "restore");
+    if session_method && !error["message"].is_string() {
+        return Err(Problem::Unavailable);
+    }
+    Err(match error["code"].as_str() {
+        Some("permission_denied") if session_method => Problem::PermissionDenied,
+        Some("stale_target") if method == "restore" => Problem::NotConnected,
         Some("timeout") => Problem::Timeout,
         Some("not_connected") => Problem::NotConnected,
         _ => Problem::Unavailable,
@@ -152,6 +164,7 @@ fn read_tabs(profile: &str, deadline: Instant) -> Result<Vec<Tab>, Problem> {
 enum Rows {
     Profiles(Vec<Profile>),
     Tabs(Vec<Tab>),
+    Sessions(Vec<sessions::Session>),
 }
 
 #[derive(Serialize)]
@@ -234,21 +247,39 @@ fn snapshot(method: &str, selected: Option<&str>) -> Result<Snapshot, Problem> {
     profiles.retain(|id| selected.is_none_or(|selected| id == selected));
     profiles.sort_unstable();
 
-    let (rows, warnings) = if method == "tabs" {
-        let (tabs, warnings) = collect(&profiles, deadline, read_tabs);
-        (Rows::Tabs(tabs), warnings)
-    } else {
-        let (profiles, warnings) = collect(&profiles, deadline, read_status);
-        (Rows::Profiles(profiles), warnings)
+    let (rows, warnings) = match method {
+        "tabs" => {
+            let (tabs, warnings) = collect(&profiles, deadline, read_tabs);
+            (Rows::Tabs(tabs), warnings)
+        }
+        "status" => {
+            let (profiles, warnings) = collect(&profiles, deadline, read_status);
+            (Rows::Profiles(profiles), warnings)
+        }
+        "recent" => {
+            let (mut sessions, warnings) = collect(&profiles, deadline, sessions::recent);
+            // Preserve profile order and Chrome's list order when timestamps tie.
+            sessions.sort_by_key(|session| std::cmp::Reverse(session.last_modified_s()));
+            (Rows::Sessions(sessions), warnings)
+        }
+        _ => return Err(Problem::Unavailable),
     };
     if warnings.len() == profiles.len() {
         if !warnings.is_empty() && warnings.iter().all(|w| w.code == "timeout") {
             return Err(Problem::Timeout);
         }
+        if method == "recent"
+            && warnings.iter().any(|w| w.code == "permission_denied")
+            && warnings
+                .iter()
+                .all(|w| matches!(w.code, "permission_denied" | "not_connected"))
+        {
+            return Err(Problem::PermissionDenied);
+        }
         if warnings.iter().any(|w| w.code != "not_connected") {
             return Err(Problem::Unavailable);
         }
-        if method == "tabs" {
+        if method != "status" {
             return Err(Problem::NotConnected);
         }
     }
@@ -281,6 +312,11 @@ impl Snapshot {
                         tab.data.title.escape_debug(),
                         tab.data.url.escape_debug()
                     )?;
+                }
+            }
+            Rows::Sessions(sessions) => {
+                for session in sessions {
+                    writeln!(out, "{session}")?;
                 }
             }
             Rows::Profiles(profiles) => {

@@ -2,6 +2,7 @@ mod focus;
 mod install;
 mod native;
 mod query;
+mod sessions;
 mod transport;
 
 use std::{env, ffi::OsString, process::ExitCode};
@@ -10,12 +11,16 @@ const HELP: &str = "Usage: chromectl install
        chromectl [--profile PROFILE_ID] status [--json]
        chromectl [--profile PROFILE_ID] tabs [--json]
        chromectl focus TAB_REF [--json]
+       chromectl [--profile PROFILE_ID] recent [--json]
+       chromectl restore SESSION_REF [--json]
        chromectl --help | --version
 
   install    Install the companion extension and register the native host for this user.
   status     List connected Chrome profiles.
   tabs       List live tabs in the connected profiles.
-  focus      Activate the selected tab and request focus for its window.";
+  focus      Activate the selected tab and request focus for its window.
+  recent     List recently closed tabs and windows from opted-in profiles.
+  restore    Reopen the selected tab or whole window in its original profile.";
 
 fn usage() -> ExitCode {
     eprintln!("{HELP}");
@@ -24,12 +29,13 @@ fn usage() -> ExitCode {
 
 fn run(args: &[OsString]) -> ExitCode {
     if let [command, reference, flags @ ..] = args
-        && command == "focus"
+        && matches!(command.to_str(), Some("focus" | "restore"))
     {
         if !flags.is_empty() && !matches!(flags, [flag] if flag == "--json") {
             return usage();
         }
         return match reference.to_str() {
+            Some(reference) if command == "restore" => sessions::restore(reference),
             Some(reference) => focus::run(reference),
             None => usage(),
         };
@@ -46,7 +52,7 @@ fn run(args: &[OsString]) -> ExitCode {
         [command, flag] if flag == "--json" => (command.to_str(), true),
         _ => return usage(),
     };
-    if let Some(method @ ("tabs" | "status")) = command {
+    if let Some(method @ ("tabs" | "status" | "recent")) = command {
         return query::run(method, profile, json);
     }
     if profile.is_some() || json {

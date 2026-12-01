@@ -30,6 +30,9 @@ fn unsupported_calls_return_usage_errors_without_data() {
     for args in [
         &[][..],
         &["tabs", "--bogus"],
+        &["restore"],
+        &["restore", "token", "--wrong"],
+        &["--profile", "other", "restore", "token"],
         &["--version", "extra"],
         &["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"],
     ] {

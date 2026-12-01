@@ -62,8 +62,9 @@ fn registration_allows_only_the_origin_derived_from_the_installed_public_key() {
             .any(|n| n != 0)
     );
     assert_eq!(manifest["permissions"], json!(["nativeMessaging", "tabs"]));
+    assert_eq!(manifest["optional_permissions"], json!(["sessions"]));
+    assert_eq!(manifest["action"]["default_popup"], "permissions.html");
     for extra in [
-        "optional_permissions",
         "host_permissions",
         "optional_host_permissions",
         "content_scripts",
@@ -120,7 +121,7 @@ fn registration_allows_only_the_origin_derived_from_the_installed_public_key() {
 }
 
 #[test]
-fn reinstall_refreshes_the_same_two_files_and_uses_the_selected_chrome_directory() {
+fn reinstall_refreshes_the_same_payload_and_uses_the_selected_chrome_directory() {
     let sandbox = Sandbox::new("xdg");
     let data = sandbox.0.join("xdg-data");
     let profile = sandbox.0.join("disposable chrome");
@@ -132,14 +133,24 @@ fn reinstall_refreshes_the_same_two_files_and_uses_the_selected_chrome_directory
     assert!(install.output().unwrap().status.success());
     let extension = data.join("chromectl/extension");
     let original = fs::read(extension.join("manifest.json")).unwrap();
-    fs::write(extension.join("worker.js"), "old worker").unwrap();
+    for name in ["worker.js", "permissions.html", "permissions.js"] {
+        fs::write(extension.join(name), "old file").unwrap();
+    }
     assert!(install.output().unwrap().status.success());
     assert_eq!(
         fs::read(extension.join("worker.js")).unwrap(),
         include_bytes!("../extension/worker.js")
     );
     assert_eq!(fs::read(extension.join("manifest.json")).unwrap(), original);
-    assert_eq!(fs::read_dir(&extension).unwrap().count(), 2);
+    assert_eq!(
+        fs::read(extension.join("permissions.html")).unwrap(),
+        include_bytes!("../extension/permissions.html")
+    );
+    assert_eq!(
+        fs::read(extension.join("permissions.js")).unwrap(),
+        include_bytes!("../extension/permissions.js")
+    );
+    assert_eq!(fs::read_dir(&extension).unwrap().count(), 4);
     assert!(
         profile
             .join(format!("NativeMessagingHosts/{HOST}.json"))

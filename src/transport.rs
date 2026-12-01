@@ -75,6 +75,16 @@ pub(crate) fn valid_profile(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+pub(crate) fn valid_session_key(key: &str) -> bool {
+    key.len() == 36
+        && key.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            14 => byte == b'4',
+            19 => matches!(byte, b'8' | b'9' | b'a' | b'b'),
+            _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+        })
+}
+
 fn private_socket(info: &fs::Metadata) -> bool {
     info.file_type().is_socket() && info.uid() == geteuid().as_raw() && info.mode() & 0o077 == 0
 }
@@ -219,7 +229,7 @@ fn reply_id(reply: &Value) -> io::Result<u64> {
 }
 
 // All three processes run on this machine. Forward one absolute deadline so
-// socket transit and host scheduling cannot grant a second budget for focus.
+// socket transit and host scheduling cannot grant a second budget.
 fn unix_deadline_ms(deadline: Instant) -> io::Result<u64> {
     let wall = SystemTime::now()
         + deadline
@@ -281,7 +291,7 @@ impl Request {
             return false;
         };
         match self.method.as_str() {
-            "status" => params.is_empty(),
+            "status" | "recent" => params.is_empty(),
             "tabs" => {
                 params.len() == 1
                     && params
@@ -295,8 +305,24 @@ impl Request {
                         .and_then(Value::as_i64)
                         .is_some_and(|id| (1..=i64::from(i32::MAX)).contains(&id))
             }
+            "restore" => {
+                params.len() == 1
+                    && params
+                        .get("key")
+                        .and_then(Value::as_str)
+                        .is_some_and(valid_session_key)
+            }
             _ => false,
         }
+    }
+
+    fn native_message(&self, id: u64, deadline_ms: u64) -> Value {
+        let mut message =
+            json!({"protocol_version":VERSION,"id":id,"method":self.method,"params":self.params});
+        if matches!(self.method.as_str(), "focus" | "recent" | "restore") {
+            message["deadline_ms"] = json!(deadline_ms);
+        }
+        message
     }
 }
 
@@ -350,10 +376,7 @@ fn serve_client(stream: UnixStream, id: u64, pending: &Pending) -> io::Result<()
     } else {
         let (tx, rx) = mpsc::channel();
         pending.lock().unwrap().insert(id, tx);
-        let mut message = json!({"protocol_version":VERSION,"id":id,"method":request.method,"params":request.params});
-        if request.method == "focus" {
-            message["deadline_ms"] = json!(deadline_ms);
-        }
+        let message = request.native_message(id, deadline_ms);
         let reply = send_to_chrome(&message, action_deadline).and_then(|()| {
             rx.recv_timeout(remaining(action_deadline)?)
                 .map_err(|e| match e {
@@ -430,6 +453,63 @@ pub fn serve(input: &mut (impl Read + AsFd)) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn recent_and_restore_validate_the_native_parameters() {
+        let key = "3889be6a-3d05-4000-9567-9ee1555d9d64";
+        let accepts = |method: &str, params: Value| {
+            Request {
+                protocol_version: VERSION,
+                id: 1,
+                method: method.to_owned(),
+                params,
+                deadline_ms: 0,
+            }
+            .valid()
+        };
+        assert!(accepts("recent", json!({})));
+        assert!(!accepts("recent", json!({"cursor":null})));
+        assert!(accepts("restore", json!({"key":key})));
+        for params in [
+            json!({}),
+            json!({"key":null}),
+            json!({"session_id":key}),
+            json!({"key":key,"other":1}),
+            json!({"key":key.to_uppercase()}),
+            json!({"key":key.replace('-', "")}),
+            json!({"key":key.replace("-4000-", "-5000-")}),
+            json!({"key":key.replace("-9567-", "-7567-")}),
+        ] {
+            assert!(!accepts("restore", params));
+        }
+    }
+
+    #[test]
+    fn native_messages_forward_the_host_deadline_for_sessions_and_focus() {
+        for (method, params) in [
+            ("tabs", json!({"cursor":null})),
+            ("focus", json!({"tab_id":42})),
+            ("recent", json!({})),
+            (
+                "restore",
+                json!({"key":"3889be6a-3d05-4000-9567-9ee1555d9d64"}),
+            ),
+        ] {
+            let request = Request {
+                protocol_version: VERSION,
+                id: 1,
+                method: method.to_owned(),
+                params: params.clone(),
+                deadline_ms: 10_000,
+            };
+            let mut expected =
+                json!({"protocol_version":VERSION,"id":77,"method":method,"params":params});
+            if method != "tabs" {
+                expected["deadline_ms"] = json!(9_000);
+            }
+            assert_eq!(request.native_message(77, 9_000), expected);
+        }
+    }
 
     #[test]
     fn whole_frame_has_one_deadline() {
