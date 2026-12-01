@@ -25,7 +25,10 @@ The host registration allows only `chrome-extension://fbebcdbjhhaapckapokefcblie
 chromectl status --json
 chromectl tabs --json
 chromectl --profile PROFILE_ID tabs --json
+chromectl focus TAB_REF
 ```
+
+For `focus`, pass the complete `tab_ref` from a live listing. The command reports tab activation and Chrome's response to the window-focus request separately.
 
 Use the profile ID printed by `status`. Each profile connection gets a new ID when Chrome reconnects. The native host listens on a per-connection Unix socket in `$XDG_RUNTIME_DIR/chromectl`. Both directories must be owned by the user with mode `0700`. The host restricts its socket to mode `0600` and exits when Chrome disconnects.
 
@@ -37,4 +40,4 @@ Run `scripts/all-checks.sh` with the pinned Rust toolchain and Node.js. The defa
 
 See the [proposal](docs/proposal.md), [manifesto](manifesto.md), and [contributor guidelines](AGENTS.md).
 
-The Chrome native messaging CI job separately starts Chrome for Testing with a disposable profile. To run the same check on Linux, use `python3 scripts/live-native.py /absolute/path/to/chromectl /absolute/path/to/chrome-for-testing`. The browser must permit unpacked extensions.
+The Chrome native messaging CI job separately starts Chrome for Testing with two disposable profiles on a virtual X display. To run the same check on Linux, use `xvfb-run -a python3 scripts/live-native.py /absolute/path/to/chromectl /absolute/path/to/chrome-for-testing`. The browser must permit unpacked extensions.

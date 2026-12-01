@@ -22,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const MAX_CLIENTS: usize = 32;
@@ -71,7 +71,7 @@ fn directory(create: bool) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-fn valid_profile(id: &str) -> bool {
+pub(crate) fn valid_profile(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -218,6 +218,20 @@ fn reply_id(reply: &Value) -> io::Result<u64> {
     reply["id"].as_u64().ok_or_else(invalid)
 }
 
+// All three processes run on this machine. Forward one absolute deadline so
+// socket transit and host scheduling cannot grant a second budget for focus.
+fn unix_deadline_ms(deadline: Instant) -> io::Result<u64> {
+    let wall = SystemTime::now()
+        + deadline
+            .saturating_duration_since(Instant::now())
+            .min(HOST_TIMEOUT);
+    wall.duration_since(UNIX_EPOCH)
+        .map_err(|_| invalid())?
+        .as_millis()
+        .try_into()
+        .map_err(|_| invalid())
+}
+
 pub fn call(profile: &str, method: &str, params: Value, deadline: Instant) -> io::Result<Value> {
     if !valid_profile(profile) {
         return Err(ErrorKind::InvalidInput.into());
@@ -236,13 +250,10 @@ pub fn call(profile: &str, method: &str, params: Value, deadline: Instant) -> io
         }
         result => result?,
     };
-    let timeout_ms = remaining(deadline)?
-        .min(HOST_TIMEOUT)
-        .as_nanos()
-        .div_ceil(1_000_000) as u64;
+    let deadline_ms = unix_deadline_ms(deadline)?;
     write_frame(
         &mut socket,
-        &json!({"protocol_version":VERSION,"id":1,"method":method,"params":params,"timeout_ms":timeout_ms}),
+        &json!({"protocol_version":VERSION,"id":1,"method":method,"params":params,"deadline_ms":deadline_ms}),
     )?;
     let reply: Value = read_frame(&mut socket)?.ok_or(ErrorKind::UnexpectedEof)?;
     if reply_id(&reply)? != 1 {
@@ -258,7 +269,7 @@ struct Request {
     id: u64,
     method: String,
     params: Value,
-    timeout_ms: u64,
+    deadline_ms: u64,
 }
 
 impl Request {
@@ -276,6 +287,13 @@ impl Request {
                     && params
                         .get("cursor")
                         .is_some_and(|c| c.is_null() || c.as_str().is_some_and(|s| s.len() <= 256))
+            }
+            "focus" => {
+                params.len() == 1
+                    && params
+                        .get("tab_id")
+                        .and_then(Value::as_i64)
+                        .is_some_and(|id| (1..=i64::from(i32::MAX)).contains(&id))
             }
             _ => false,
         }
@@ -321,15 +339,21 @@ fn serve_client(stream: UnixStream, id: u64, pending: &Pending) -> io::Result<()
     if !request.valid() {
         return Err(invalid());
     }
-    let action_deadline = socket
-        .deadline
-        .min(Instant::now() + Duration::from_millis(request.timeout_ms).min(HOST_TIMEOUT));
+    let deadline_ms = request.deadline_ms.min(unix_deadline_ms(socket.deadline)?);
+    let now = Instant::now();
+    let left = (UNIX_EPOCH + Duration::from_millis(deadline_ms))
+        .duration_since(SystemTime::now())
+        .unwrap_or_default();
+    let action_deadline = socket.deadline.min(now + left.min(HOST_TIMEOUT));
     let mut reply = if request.method == "status" {
         json!({"protocol_version":VERSION,"result":{"profile_label":null}})
     } else {
         let (tx, rx) = mpsc::channel();
         pending.lock().unwrap().insert(id, tx);
-        let message = json!({"protocol_version":VERSION,"id":id,"method":request.method,"params":request.params});
+        let mut message = json!({"protocol_version":VERSION,"id":id,"method":request.method,"params":request.params});
+        if request.method == "focus" {
+            message["deadline_ms"] = json!(deadline_ms);
+        }
         let reply = send_to_chrome(&message, action_deadline).and_then(|()| {
             rx.recv_timeout(remaining(action_deadline)?)
                 .map_err(|e| match e {
@@ -445,7 +469,7 @@ mod tests {
         let worker = thread::spawn(move || serve_client(host, 2, &Pending::default()));
         // An expired action never writes to Chrome. The client still receives
         // a structured result, even if its own socket timeout has not elapsed.
-        write_frame(&mut client, &json!({"protocol_version":1,"id":1,"method":"tabs","params":{"cursor":null},"timeout_ms":0})).unwrap();
+        write_frame(&mut client, &json!({"protocol_version":1,"id":1,"method":"tabs","params":{"cursor":null},"deadline_ms":0})).unwrap();
         let reply: Value = read_frame(&mut client).unwrap().unwrap();
         assert_eq!(reply_id(&reply).unwrap(), 1);
         assert_eq!(reply["error"]["code"], "timeout");

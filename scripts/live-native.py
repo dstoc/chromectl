@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smoke-test an installed chromectl host with a disposable Linux Chrome for Testing profile."""
+"""Test two disposable Chrome for Testing profiles under xvfb-run on Linux."""
 
 import argparse
 from contextlib import contextmanager, ExitStack
@@ -82,29 +82,34 @@ def run(browser_path, binary, root):
     installed = root / "chromectl"
     shutil.copy2(binary, installed)
     env = {"PATH": os.defpath, "LANG": "C.UTF-8"}
+    if "DISPLAY" not in os.environ:
+        raise SystemExit("Run this test under xvfb-run -a")
+    env["DISPLAY"] = os.environ["DISPLAY"]
+    if "XAUTHORITY" in os.environ:
+        env["XAUTHORITY"] = os.environ["XAUTHORITY"]
     for key in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "XDG_CACHE_HOME"):
         directory = root / key.lower()
         directory.mkdir(mode=0o700)
         env[key] = str(directory)
     extension = Path(env["XDG_DATA_HOME"]) / "chromectl/extension"
 
-    def browser_command(profile, title):
-        content = quote(f"<title>{title}</title>")
+    def browser_command(profile, titles):
+        pages = ["data:text/html," + quote(f"<title>{title}</title>") for title in titles]
         return [
-            browser_path, "--headless", "--no-first-run", "--no-default-browser-check",
+            browser_path, "--ozone-platform=x11", "--no-first-run", "--no-default-browser-check",
             "--disable-background-networking", "--disable-component-update", "--disable-sync",
             "--host-resolver-rules=MAP * ~NOTFOUND", "--no-proxy-server",
             f"--user-data-dir={root / profile}", f"--load-extension={extension}",
-            f"data:text/html,{content}",
+            *pages,
         ]
 
     @contextmanager
-    def start_browser(profile, title):
+    def start_browser(profile, *titles):
         # Independent user-data roots let us stop and restart just one profile.
         browser_env = dict(env, CHROME_USER_DATA_DIR=str(root / profile))
         subprocess.run([installed, "install"], env=browser_env, check=True, timeout=10,
                        stdout=subprocess.DEVNULL)
-        with subprocess.Popen(browser_command(profile, title), env=browser_env, cwd=root,
+        with subprocess.Popen(browser_command(profile, titles), env=browser_env, cwd=root,
                               start_new_session=True, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL) as browser:
             try:
@@ -135,14 +140,16 @@ def run(browser_path, binary, root):
         return host
 
     with ExitStack() as handles, ExitStack() as processes:
-        browser_a = processes.enter_context(start_browser("alpha", "Synthetic Alpha"))
+        browser_a = processes.enter_context(start_browser("alpha", "Synthetic Alpha", "Synthetic Second"))
         host_a = host_after_handshake(browser_a, handles)
         print("Chrome launched the installed host and kept the connection open.")
 
         browser_b = processes.enter_context(start_browser("beta", "Synthetic Beta"))
         host_b = host_after_handshake(browser_b, handles)
-        tabs = find_tabs("Synthetic Alpha", "Synthetic Beta")
-        alpha, beta = tabs["Synthetic Alpha"], tabs["Synthetic Beta"]
+        tabs = find_tabs("Synthetic Alpha", "Synthetic Second", "Synthetic Beta")
+        alpha, second = sorted([tabs["Synthetic Alpha"], tabs["Synthetic Second"]],
+                               key=lambda row: row["active"])
+        beta = tabs["Synthetic Beta"]
         assert alpha["profile_id"] != beta["profile_id"]
         status = snapshot(installed, env, ["status", "--json"])
         assert {row["profile_id"] for row in status["profiles"]} == {alpha["profile_id"], beta["profile_id"]}
@@ -152,14 +159,34 @@ def run(browser_path, binary, root):
             assert row["tab_ref"] in {t["tab_ref"] for t in selected["tabs"]}
         print("Both disposable profiles returned their own tabs.")
 
+        assert alpha["window_id"] == second["window_id"]
+        assert not alpha["active"] and second["active"]
+        focus = snapshot(installed, env, ["focus", alpha["tab_ref"], "--json"])
+        assert focus["tab_activated"] is True and focus["window_focus_requested"] is True
+        assert focus["warnings"] == []
+        focused = find_tabs("Synthetic Alpha", "Synthetic Second", "Synthetic Beta")
+        assert focused[alpha["title"]]["tab_ref"] == alpha["tab_ref"]
+        assert focused[alpha["title"]]["active"] and not focused[second["title"]]["active"]
+        assert focused["Synthetic Beta"]["tab_ref"] == beta["tab_ref"] and focused["Synthetic Beta"]["active"]
+        print("Chrome activated the selected tab and acknowledged the window-focus request.")
+
         signal.pidfd_send_signal(host_a, signal.SIGTERM)
         if not exited(host_a, 5000):
             raise AssertionError("The first host did not exit")
         replacement = host_after_handshake(browser_a, handles)
-        after = find_tabs("Synthetic Alpha", "Synthetic Beta")
-        assert after["Synthetic Alpha"]["tab_ref"] != alpha["tab_ref"]
+        after = find_tabs(alpha["title"], second["title"], "Synthetic Beta")
+        assert after[alpha["title"]]["tab_ref"] != alpha["tab_ref"]
         assert after["Synthetic Beta"]["tab_ref"] == beta["tab_ref"]
         print("The worker reconnected with a fresh tab reference.")
+        # The same tabs are alive. The old reference must not activate one.
+        alternate = after[second["title"]]["tab_ref"]
+        assert snapshot(installed, env, ["focus", alternate])["tab_activated"] is True
+        stale = snapshot(installed, env, ["focus", alpha["tab_ref"], "--json"], expected=1)
+        assert stale["error"]["code"] == "stale_target"
+        unchanged = find_tabs("Synthetic Alpha", "Synthetic Second", "Synthetic Beta")
+        assert not unchanged[alpha["title"]]["active"] and unchanged[second["title"]]["active"]
+        assert unchanged["Synthetic Beta"]["active"]
+        print("The expired reference returned stale_target and preserved both active tabs.")
 
         browser_a.terminate()
         browser_a.wait(timeout=10)
@@ -168,10 +195,10 @@ def run(browser_path, binary, root):
         assert {t["profile_id"] for t in remaining["tabs"]} == {beta["profile_id"]}
         print("Closing one browser disconnected its host and preserved the other profile.")
 
-        with start_browser("alpha", "Synthetic Alpha") as restarted:
+        with start_browser("alpha", "Synthetic Alpha", "Synthetic Second") as restarted:
             host = host_after_handshake(restarted, handles)
-            fresh = find_tabs("Synthetic Alpha", "Synthetic Beta")
-            assert fresh["Synthetic Alpha"]["tab_ref"] != after["Synthetic Alpha"]["tab_ref"]
+            fresh = find_tabs(alpha["title"], "Synthetic Beta")
+            assert fresh[alpha["title"]]["tab_ref"] != after[alpha["title"]]["tab_ref"]
             assert fresh["Synthetic Beta"]["tab_ref"] == beta["tab_ref"]
         assert exited(host, 5000)
         browser_b.terminate()

@@ -4,6 +4,8 @@ const HELLO_ID = 1;
 const INITIAL_RETRY_MS = 250;
 const MAX_RETRY_MS = 16_000;
 const HANDSHAKE_TIMEOUT_MS = 3_000;
+// Send the confirmed activation outcome before the host stops waiting for it.
+const FOCUS_REPLY_MARGIN_MS = 50;
 const SNAPSHOT_TTL_MS = 5_000;
 const MAX_SNAPSHOTS = 4;
 const MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024;
@@ -121,14 +123,63 @@ class TabReader {
   }
 }
 
+async function focusTab(port, params, deadline) {
+  const tabId = params?.tab_id;
+  if (!validId(tabId) || Object.keys(params).length !== 1 || !Number.isSafeInteger(deadline)) {
+    throw new RequestError("unavailable", "Invalid focus request.");
+  }
+  const timeout = new RequestError("timeout", "Tab activation timed out.");
+  const actionDeadline = deadline - FOCUS_REPLY_MARGIN_MS;
+  const remaining = actionDeadline - Date.now();
+  if (remaining <= 0) throw timeout;
+  let timer;
+  const expires = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(timeout), remaining);
+  });
+  try {
+    let tab;
+    try {
+      tab = await Promise.race([chrome.tabs.update(tabId, {active: true}), expires]);
+    } catch (error) {
+      if (error === timeout) throw timeout;
+      if (error?.message === `No tab with id: ${tabId}.`) {
+        throw new RequestError("stale_target", "The target tab is no longer open.");
+      }
+      throw new RequestError("unavailable", "Chrome could not activate the tab.");
+    }
+    if (!tab) throw new RequestError("stale_target", "The target tab is no longer open.");
+    if (tab.id !== tabId || tab.active !== true) {
+      throw new RequestError("unavailable", "Chrome did not confirm tab activation.");
+    }
+    const result = {tab_activated: true, window_focus_requested: false};
+    if (currentPort !== port || !validId(tab.windowId) || Date.now() >= actionDeadline) return result;
+    try {
+      const window = await Promise.race([
+        chrome.windows.update(tab.windowId, {focused: true}),
+        expires,
+      ]);
+      // Chrome acknowledged this window request. Keyboard delivery depends on the compositor.
+      result.window_focus_requested = window?.id === tab.windowId;
+    } catch {
+      // Preserve the completed tab activation on a denied or timed out window request.
+    }
+    return result;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function respond(port, tabReader, message) {
   const reply = {protocol_version: PROTOCOL_VERSION, id: message.id};
   try {
     const cursor = message.params?.cursor;
-    if (message.method !== "tabs" || !(cursor === null || typeof cursor === "string")) {
+    if (message.method === "focus") {
+      reply.result = await focusTab(port, message.params, message.deadline_ms);
+    } else if (message.method === "tabs" && (cursor === null || typeof cursor === "string")) {
+      reply.result = await tabReader.read(cursor);
+    } else {
       throw new RequestError("unavailable", "Unsupported native request.");
     }
-    reply.result = await tabReader.read(cursor);
   } catch (error) {
     // Chrome's error messages may contain browsing data.
     reply.error = error instanceof RequestError

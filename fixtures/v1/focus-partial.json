@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "tab_activated": true,
+  "warnings": [
+    {
+      "code": "window_focus_failed",
+      "message": "Chrome activated the tab but could not complete the window-focus request.",
+      "profile_id": "ea844e5242d0e60c2f1e08e3bc82b323"
+    }
+  ],
+  "window_focus_requested": false
+}

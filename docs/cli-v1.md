@@ -23,4 +23,14 @@ The CLI uses a two-second request budget shared across profiles and pages. A fai
 
 Consume the error `code`. Use `message` for display. `not_connected` means there was no matching live connection. `timeout` means every selected profile missed its deadline. `unavailable` covers invalid responses, transport failures, and other failures that prevent a result. With a successful partial response, the code in each warning describes that profile's failure.
 
+## Focus an exact tab
+
+Run `chromectl focus TAB_REF` or `chromectl focus TAB_REF --json`. Both forms write a JSON result to stdout. Use a reference from a live tab snapshot. The CLI sends a single activation request to the connection that issued the reference. When Chrome confirms activation, the extension requests focus for the window in Chrome's response.
+
+- `tab_activated: true` means Chrome confirmed that it activated the selected tab.
+- `window_focus_requested: true` means Chrome acknowledged the focus request for that window. The Wayland compositor controls keyboard delivery.
+- If Chrome confirms activation but a window request fails or times out, the CLI returns exit 0 with `window_focus_requested: false` and a `window_focus_failed` warning.
+- An expired reference or a tab closed before activation returns exit 1 with `stale_target`, including when all profiles have disconnected. Refresh the snapshot to get a current reference.
+- If the caller's deadline expires before a response arrives, the CLI returns exit 1 with `timeout`. Chrome may already have started the requested action. Query the current state before deciding whether to issue another action.
+
 The [v1 fixtures](../fixtures/v1) contain the CLI help text and example JSON captured with disposable inputs. Consumers can import the specimens directly into their tests.

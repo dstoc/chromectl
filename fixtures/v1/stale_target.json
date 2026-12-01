@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "stale_target",
+    "message": "The tab reference is no longer valid."
+  },
+  "schema_version": 1
+}

@@ -1,3 +1,4 @@
+mod focus;
 mod install;
 mod native;
 mod query;
@@ -8,11 +9,13 @@ use std::{env, ffi::OsString, process::ExitCode};
 const HELP: &str = "Usage: chromectl install
        chromectl [--profile PROFILE_ID] status [--json]
        chromectl [--profile PROFILE_ID] tabs [--json]
+       chromectl focus TAB_REF [--json]
        chromectl --help | --version
 
   install    Install the companion extension and register the native host for this user.
   status     List connected Chrome profiles.
-  tabs       List live tabs in the connected profiles.";
+  tabs       List live tabs in the connected profiles.
+  focus      Activate the selected tab and request focus for its window.";
 
 fn usage() -> ExitCode {
     eprintln!("{HELP}");
@@ -20,6 +23,17 @@ fn usage() -> ExitCode {
 }
 
 fn run(args: &[OsString]) -> ExitCode {
+    if let [command, reference, flags @ ..] = args
+        && command == "focus"
+    {
+        if !flags.is_empty() && !matches!(flags, [flag] if flag == "--json") {
+            return usage();
+        }
+        return match reference.to_str() {
+            Some(reference) => focus::run(reference),
+            None => usage(),
+        };
+    }
     let (profile, command) = match args {
         [flag, id, rest @ ..] if flag == "--profile" => match id.to_str() {
             Some(id) if !id.is_empty() => (Some(id), rest),
