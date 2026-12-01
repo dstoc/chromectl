@@ -38,7 +38,7 @@ The [v1 CLI contract](docs/cli-v1.md) includes response formats, exit codes, and
 
 ## Recently closed tabs and windows
 
-Recently closed access is off by default in each profile. Existing live commands work with it off. To enable it, open the **chromectl** extension from Chrome’s extensions menu in the profile you want to use. Read the disclosure and choose **Enable recently closed tabs and windows**. The extension asks Chrome to grant the optional `sessions` permission. Chrome describes it as “Read your browsing history on all your signed-in devices.” chromectl uses it only to list and restore recently closed local entries. Chrome may grant this optional permission without a second dialog.
+Recently closed access is off by default in each profile. Existing live commands work with it off. To enable it, open the **chromectl** extension from Chrome’s extensions menu in the profile you want to use. Read the disclosure and choose **Enable recently closed tabs and windows**. The extension asks Chrome to grant the optional `sessions` permission. Chrome describes it as “Read your browsing history on all your signed-in devices.” Chrome may grant this permission without a second dialog. The extension has separate controls for local recently closed entries and tabs from other devices.
 
 ```sh
 chromectl recent --json
@@ -47,6 +47,18 @@ chromectl restore SESSION_REF
 ```
 
 Pass the complete `session_ref` from a recent listing. A window row restores the whole window. To revoke access in a profile, open the same extension control and choose **Disable recently closed tabs and windows**. Revocation invalidates references issued by that profile. Installing or reloading this update does not request access.
+
+## Tabs from synced devices
+
+Synced access starts off, including in profiles that already use Recently Closed. Open chromectl’s extension control in the local Chrome profile whose synced tabs you want to read. Enable synced tabs for that profile. The two controls share Chrome’s optional `sessions` permission. Turning off either feature invalidates its references. Removing the permission in Chrome turns both features off.
+
+```sh
+chromectl synced-tabs --json
+chromectl --profile PROFILE_ID synced-tabs --json
+chromectl open-synced SYNCED_TAB_REF --json
+```
+
+The listing includes eligible HTTP and HTTPS tabs that Chrome makes available from synced devices. Signed-out profiles or profiles without available synced tabs can return an empty list. Opening an entry creates a new tab in the local profile that supplied it.
 
 ## Development
 

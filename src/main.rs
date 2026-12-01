@@ -3,6 +3,7 @@ mod install;
 mod native;
 mod query;
 mod sessions;
+mod synced;
 mod transport;
 mod windows;
 
@@ -16,6 +17,8 @@ const HELP: &str = "Usage: chromectl install
        chromectl focus TAB_REF --window-receipt --json
        chromectl [--profile PROFILE_ID] recent [--json]
        chromectl restore SESSION_REF [--json]
+       chromectl [--profile PROFILE_ID] synced-tabs [--json]
+       chromectl open-synced SYNCED_TAB_REF [--json]
        chromectl --help | --version
 
   install    Install the companion extension and register the native host for this user.
@@ -24,7 +27,9 @@ const HELP: &str = "Usage: chromectl install
   windows    Observe normal Chrome windows and their focus state.
   focus      Activate the selected tab and request focus for its window.
   recent     List recently closed tabs and windows from opted-in profiles.
-  restore    Reopen the selected tab or whole window in its original profile.";
+  restore    Reopen the selected tab or whole window in its original profile.
+  synced-tabs  List tabs synced from other devices.
+  open-synced  Open the selected synced page in the issuing local profile.";
 
 fn usage() -> ExitCode {
     eprintln!("{HELP}");
@@ -33,12 +38,12 @@ fn usage() -> ExitCode {
 
 fn run(args: &[OsString]) -> ExitCode {
     if let [command, reference, flags @ ..] = args
-        && matches!(command.to_str(), Some("focus" | "restore"))
+        && matches!(command.to_str(), Some("focus" | "restore" | "open-synced"))
     {
         let window_receipt = command == "focus"
             && matches!(flags, [opt, flag] if opt == "--window-receipt" && flag == "--json");
         if (command == "focus" && reference == "--window-receipt")
-            || (command == "restore" && reference == "--json")
+            || (command != "focus" && reference == "--json")
             || (!flags.is_empty()
                 && !window_receipt
                 && !matches!(flags, [flag] if flag == "--json"))
@@ -47,6 +52,7 @@ fn run(args: &[OsString]) -> ExitCode {
         }
         return match reference.to_str() {
             Some(reference) if command == "restore" => sessions::restore(reference),
+            Some(reference) if command == "open-synced" => synced::open(reference),
             Some(reference) => focus::run(reference, window_receipt),
             None => usage(),
         };
@@ -63,6 +69,9 @@ fn run(args: &[OsString]) -> ExitCode {
         [command, flag] if flag == "--json" => (command.to_str(), true),
         _ => return usage(),
     };
+    if command == Some("synced-tabs") {
+        return query::run("synced_tabs", profile, json);
+    }
     if let Some(method @ ("tabs" | "status" | "recent")) = command {
         return query::run(method, profile, json);
     }

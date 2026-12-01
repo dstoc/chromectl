@@ -291,7 +291,7 @@ impl Request {
             return false;
         };
         match self.method.as_str() {
-            "status" | "recent" | "windows" => params.is_empty(),
+            "status" | "recent" | "windows" | "synced_tabs" => params.is_empty(),
             "tabs" => {
                 params.len() == 1
                     && params
@@ -305,7 +305,7 @@ impl Request {
                         .and_then(Value::as_i64)
                         .is_some_and(|id| (1..=i64::from(i32::MAX)).contains(&id))
             }
-            "restore" => {
+            "restore" | "open_synced" => {
                 params.len() == 1
                     && params
                         .get("key")
@@ -321,7 +321,13 @@ impl Request {
             json!({"protocol_version":VERSION,"id":id,"method":self.method,"params":self.params});
         if matches!(
             self.method.as_str(),
-            "focus" | "focus_window" | "recent" | "restore" | "windows"
+            "focus"
+                | "focus_window"
+                | "recent"
+                | "restore"
+                | "windows"
+                | "synced_tabs"
+                | "open_synced"
         ) {
             message["deadline_ms"] = json!(deadline_ms);
         }
@@ -474,6 +480,16 @@ mod tests {
             }
             .valid()
         };
+        assert!(accepts("synced_tabs", json!({})));
+        assert!(!accepts(
+            "synced_tabs",
+            json!({"url":"https://example.org"})
+        ));
+        assert!(accepts("open_synced", json!({"key":key})));
+        assert!(!accepts(
+            "open_synced",
+            json!({"key":key,"url":"https://example.org"})
+        ));
         assert!(accepts("recent", json!({})));
         assert!(!accepts("recent", json!({"cursor":null})));
         assert!(accepts("restore", json!({"key":key})));
@@ -499,6 +515,11 @@ mod tests {
             ("focus_window", json!({"tab_id":42})),
             ("windows", json!({})),
             ("recent", json!({})),
+            ("synced_tabs", json!({})),
+            (
+                "open_synced",
+                json!({"key":"3889be6a-3d05-4000-9567-9ee1555d9d64"}),
+            ),
             (
                 "restore",
                 json!({"key":"3889be6a-3d05-4000-9567-9ee1555d9d64"}),

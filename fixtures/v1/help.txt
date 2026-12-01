@@ -6,6 +6,8 @@ Usage: chromectl install
        chromectl focus TAB_REF --window-receipt --json
        chromectl [--profile PROFILE_ID] recent [--json]
        chromectl restore SESSION_REF [--json]
+       chromectl [--profile PROFILE_ID] synced-tabs [--json]
+       chromectl open-synced SYNCED_TAB_REF [--json]
        chromectl --help | --version
 
   install    Install the companion extension and register the native host for this user.
@@ -15,3 +17,5 @@ Usage: chromectl install
   focus      Activate the selected tab and request focus for its window.
   recent     List recently closed tabs and windows from opted-in profiles.
   restore    Reopen the selected tab or whole window in its original profile.
+  synced-tabs  List tabs synced from other devices.
+  open-synced  Open the selected synced page in the issuing local profile.

@@ -45,7 +45,7 @@ Use `chromectl focus TAB_REF --window-receipt --json` when the caller needs the 
 
 ## List and restore recently closed entries
 
-Use `chromectl recent --json` for a snapshot across connected profiles or `chromectl --profile PROFILE_ID recent --json` for one profile. Profiles that have granted the optional `sessions` permission can return up to 25 top-level entries each. A window contributes one row, even when it contains several tabs. Entries are ordered by descending `last_modified_s`.
+Use `chromectl recent --json` for a snapshot across connected profiles or `chromectl --profile PROFILE_ID recent --json` for one profile. Profiles with Recently Closed enabled and the optional `sessions` permission granted can return up to 25 top-level entries each. A window contributes one row, even when it contains several tabs. Entries are ordered by descending `last_modified_s`.
 
 A successful snapshot contains `schema_version: 1`, `sessions`, and `warnings`. Each session has these fields.
 
@@ -67,3 +67,15 @@ The extension checks access before sending the exact restore to Chrome. Revoking
 Restore has the same two-second budget as focus. A timeout after dispatch can leave the outcome unknown. Inspect the current state before issuing another restore. The CLI never retries automatically. Diagnostics omit browser titles, URLs, and Chrome's raw error messages.
 
 The [v1 fixtures](../fixtures/v1) contain the CLI help text and example JSON captured with disposable inputs. Consumers can import the specimens directly into their tests.
+
+## List and open synced tabs locally
+
+Run `chromectl synced-tabs --json` to query participating profiles, or `chromectl --profile PROFILE_ID synced-tabs --json` for a specific connection. A successful response contains `schema_version: 1`, `tabs` and `warnings`. Each row contains a distinct opaque `synced_tab_ref`, the issuing `profile_id` and nullable `profile_label`, and Chrome’s `device_name`, `title`, `url` and `last_modified_s`. The timestamp is the remote window’s last modification time in Unix epoch seconds. Device names can coincide.
+
+The extension requests up to 25 windows per device from Chrome. It includes tabs with an HTTP or HTTPS URL and excludes URLs with embedded credentials. If the inspected device, window and tab counts together exceed 65,536 or the encoded rows exceed the native message budget, that profile returns `unavailable`.
+
+A verified upgrade from the local-only extension preserves that profile’s existing Recently Closed grant. An ordinary worker restart with missing or invalid stored preferences leaves both features off. The user must enable synced access separately in each local profile. A profile with access off returns `permission_denied`. A successful but empty Chrome result yields an empty list, including when the profile is signed out or tab sync has no available device data. Chrome does not supply a reason for that empty result. A usable partial result exits 0 and includes each failed profile in `warnings`. No matching connection yields `not_connected`.
+
+If Chrome cannot save a revocation while the other session feature still uses the shared grant, the worker blocks the revoked feature and the extension displays a warning. Reopen the permission popup to retry before restarting Chrome.
+
+Run `chromectl open-synced SYNCED_TAB_REF --json` to create one local tab. The producer rechecks the grant, the remote session identities and the listed HTTP(S) URL before asking Chrome to open it in the issuing local profile. Success returns `{"schema_version":1,"opened":true}`. A changed or missing selection or an expired connection returns `stale_target`. When the deadline expires after dispatch, inspect the local tabs before repeating the action.

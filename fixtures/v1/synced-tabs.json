@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "tabs": [
+    {
+      "synced_tab_ref": "d1.d6d97a34383b387d73ce73c5127d53b9.75a05e75-878e-4f58-bc4a-656089c14665",
+      "profile_id": "d6d97a34383b387d73ce73c5127d53b9",
+      "profile_label": null,
+      "device_name": "Phone",
+      "title": "Notebook",
+      "url": "https://example.org/alpha",
+      "last_modified_s": 1700000002
+    },
+    {
+      "synced_tab_ref": "d1.98ed82ea84a7bcd415332f9bb7de3074.75a05e75-878e-4f58-bc4a-656089c14665",
+      "profile_id": "98ed82ea84a7bcd415332f9bb7de3074",
+      "profile_label": null,
+      "device_name": "Phone",
+      "title": "Notebook",
+      "url": "https://example.org/beta",
+      "last_modified_s": 1700000001
+    }
+  ],
+  "warnings": []
+}
