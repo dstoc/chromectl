@@ -34,3 +34,24 @@ jobs:
         env:
           CHROME_FOR_TESTING: ${{ steps.chrome.outputs.chrome-path }}
         run: dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/live-toolbar.py target/debug/chromectl "$CHROME_FOR_TESTING"
+      - name: Prepare the released and version-reporting older companions
+        run: |
+          release="$RUNNER_TEMP/chromectl-v0.1.2"
+          staged="$RUNNER_TEMP/chromectl-versioned"
+          mkdir "$release" "$staged"
+          curl --fail --silent --show-error --location \
+            https://github.com/dstoc/chromectl/releases/download/v0.1.2/chromectl-v0.1.2-x86_64-unknown-linux-gnu.tar.gz \
+            --output "$release/archive.tgz"
+          (cd "$release" && echo "7d8181da32340a38bc054100881757ca1de80c3b4684bddec5fe7a68fd53d4be  archive.tgz" | sha256sum --check)
+          tar -xzf "$release/archive.tgz" -C "$release" chromectl
+          git archive HEAD | tar -x -C "$staged"
+          # Build the current status protocol into a matched older host and worker.
+          sed -i '/^name = "chromectl"$/ {n;s/^version = .*/version = "0.0.42"/;}' "$staged/Cargo.toml" "$staged/Cargo.lock"
+          cargo build --locked --manifest-path "$staged/Cargo.toml" --target-dir "$staged/target"
+      - name: Verify running versions before install and Reload
+        env:
+          CHROME_FOR_TESTING: ${{ steps.chrome.outputs.chrome-path }}
+        run: |
+          dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/live-version.py \
+            target/debug/chromectl "$RUNNER_TEMP/chromectl-v0.1.2/chromectl" \
+            "$RUNNER_TEMP/chromectl-versioned/target/debug/chromectl" "$CHROME_FOR_TESTING"

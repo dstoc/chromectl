@@ -381,7 +381,10 @@ fn serve_client(stream: UnixStream, id: u64, pending: &Pending) -> io::Result<()
         .unwrap_or_default();
     let action_deadline = socket.deadline.min(now + left.min(HOST_TIMEOUT));
     let mut reply = if request.method == "status" {
-        json!({"protocol_version":VERSION,"result":{"profile_label":null}})
+        // The native hello must match this host version before it publishes this socket.
+        json!({"protocol_version":VERSION,"result":{
+            "profile_label":null, "connection_version":env!("CARGO_PKG_VERSION")
+        }})
     } else {
         let (tx, rx) = mpsc::channel();
         pending.lock().unwrap().insert(id, tx);
