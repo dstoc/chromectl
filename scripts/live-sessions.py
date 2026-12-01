@@ -19,8 +19,6 @@ from gi.repository import GLib
 helpers = runpy.run_path(str(Path(__file__).with_name("live-native.py")))
 wait_for = helpers["wait_for"]
 SETTINGS = "chrome-extension://fbebcdbjhhaapckapokefcbliemflipo/permissions.html"
-ENABLE = "Enable recently closed tabs and windows"
-DISABLE = "Disable recently closed tabs and windows"
 
 
 class Desktop:
@@ -50,27 +48,41 @@ class Desktop:
             raise RuntimeError("Could not find the fixture browser's X windows")
         return set(p.stdout.split())
 
-    def button(self, pid, names):
-        # The test starts its own accessibility bus. Only inspect this browser's UI.
-        apps = pyatspi.Registry.getDesktop(0)
-        nodes = [app for app in apps if app is not None and app.get_process_id() == pid]
+    def page_text(self):
+        # This X server belongs to this test. Clear the clipboard before copying
+        # so an old page acknowledgement cannot satisfy the next assertion.
+        subprocess.run(["xclip", "-selection", "clipboard", "-in"], input=b"unselected",
+                       env=self.env, timeout=3, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        self.key("ctrl+a")
+        self.key("ctrl+c")
+        return subprocess.check_output(["xclip", "-selection", "clipboard", "-out"],
+                                       env=self.env, timeout=3, text=True)
+
+    def settings_button(self, second=False):
+        self.key("Escape")
+        self.key("ctrl+Home")
+        self.key("Tab")
+        if second:
+            self.key("Tab")
+        self.key("Return")
+
+    def allow_prompt(self):
+        # Inspect only native consent controls on the test's private accessibility bus.
+        nodes = list(pyatspi.Registry.getDesktop(0))
         while nodes:
             node = nodes.pop()
+            if node is None:
+                continue
             try:
-                if (node.getRole() == pyatspi.ROLE_PUSH_BUTTON and node.name in names
-                        and node.getState().contains(pyatspi.STATE_SHOWING)
-                        and node.getState().contains(pyatspi.STATE_SENSITIVE)):
+                if node.getRole() == pyatspi.ROLE_PUSH_BUTTON and node.name in {"Allow", "Add permissions"}:
                     x, y, w, h = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
                     if x >= 0 and y >= 0 and w > 0 and h > 0:
-                        return x + w // 2, y + h // 2
-                nodes.extend(child for child in node if child is not None)
+                        self.xdo("mousemove", x + w // 2, y + h // 2, "click", 1)
+                        return True
+                nodes.extend(node)
             except (GLib.Error, LookupError, RuntimeError):
                 continue
-        return None
-
-    def click(self, pid, name):
-        point = wait_for(lambda: self.button(pid, {name}), f"Missing control: {name}")
-        self.xdo("mousemove", *point, "click", 1)
+        return False
 
 
 class Fixture:
@@ -157,35 +169,42 @@ class Fixture:
             self.desktop.navigate(SETTINGS)
             self.tab("chromectl permissions", profile)
 
-    def grant(self, proc, keep, cancel_first=False):
-        self.desktop.click(proc.pid, ENABLE)
-        deadline = time.monotonic() + 15
-        prompted = False
-        while time.monotonic() < deadline:
-            profile = self.tab(keep)["profile_id"]
+    def wait_settings(self, message):
+        wait_for(lambda: message in self.desktop.page_text(), f"Settings did not show: {message}")
+
+    def grant(self, keep, cancel_first=False):
+        self.wait_settings("Recently closed access is off for this profile.")
+        self.desktop.settings_button()
+        profile = self.tab(keep)["profile_id"]
+
+        def granted():
             result = subprocess.run([self.cli, "--profile", profile, "recent", "--json"], env=self.env,
                                     capture_output=True, timeout=5)
             payload = json.loads(result.stdout)
+            assert not result.stderr
             if result.returncode == 0:
-                assert "sessions" in payload and not result.stderr
-                print("Granted through extension UI; native prompt observed:", prompted, flush=True)
+                assert "sessions" in payload
+                return True
+            assert result.returncode == 1 and payload["error"]["code"] == "permission_denied"
+            return False
+
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if granted():
+                print("Granted in extension settings without a native confirmation action.", flush=True)
                 return
-            assert payload["error"]["code"] == "permission_denied"
-            if not prompted:
-                point = self.desktop.button(proc.pid, {"Allow", "Allow permissions", "Add permissions"})
-                if point:
-                    if cancel_first:
-                        self.desktop.key("Escape")
-                        wait_for(lambda: self.desktop.button(proc.pid, {ENABLE}), "Cancel did not return to settings")
-                        self.error("permission_denied", "--profile", profile, "recent", "--json")
-                        print("Canceled Chrome's native permission prompt; access remained off.", flush=True)
-                        self.desktop.click(proc.pid, ENABLE)
-                        cancel_first = False
-                        continue
-                    self.desktop.xdo("mousemove", *point, "click", 1)
-                    prompted = True
             time.sleep(0.1)
-        raise AssertionError("Access remained off after using the grant controls")
+        if cancel_first:
+            self.desktop.key("Escape")
+            self.wait_settings("Chrome did not grant access.")
+            assert not granted()
+            print("Canceled Chrome's native prompt and verified denial.", flush=True)
+            self.desktop.navigate(SETTINGS)
+            self.wait_settings("Recently closed access is off for this profile.")
+            self.desktop.settings_button()
+        wait_for(self.desktop.allow_prompt, "Missing Chrome native Allow button")
+        wait_for(granted, "Native grant did not enable recent sessions")
+        print("Granted after clicking Chrome's native Allow control.", flush=True)
 
 
 def exercise(f):
@@ -195,10 +214,13 @@ def exercise(f):
     assert alpha != beta and f.tab("Twin", alpha) and f.tab("Twin", beta)
     f.error("permission_denied", "recent", "--json")
     f.settings(alpha, a_window, "A-Keep", open_tab=True)
-    f.desktop.click(a.pid, "Keep access off")
+    f.wait_settings("Recently closed access is off for this profile.")
+    f.desktop.settings_button(second=True)
+    f.wait_settings("No access was requested.")
     f.error("permission_denied", "--profile", alpha, "recent", "--json")
     assert f.tab("A-Keep", alpha)
-    f.grant(a, "A-Keep", cancel_first=True)
+    f.desktop.navigate(SETTINGS)
+    f.grant("A-Keep", cancel_first=True)
     alpha = f.tab("A-Keep")["profile_id"]
     mixed = f.command("recent", "--json")
     assert [(w["profile_id"], w["code"]) for w in mixed["warnings"]] == [(beta, "permission_denied")]
@@ -209,8 +231,15 @@ def exercise(f):
         f.desktop.key("ctrl+w")
         wait_for(lambda: not any(r["profile_id"] == profile and r["title"] == "Twin"
                                  for r in f.tabs()), "Twin did not close")
+    def mixed_with_twin():
+        snapshot = f.command("recent", "--json")
+        return snapshot if any(row["title"] == "Twin" for row in snapshot["sessions"]) else None
+
+    mixed = wait_for(mixed_with_twin, "Missing Alpha's closed Twin in the mixed snapshot")
+    assert {s["profile_id"] for s in mixed["sessions"]} == {alpha}
+    assert [(w["profile_id"], w["code"]) for w in mixed["warnings"]] == [(beta, "permission_denied")]
     f.settings(beta, b_window, "B-Keep", open_tab=True)
-    f.grant(b, "B-Keep")
+    f.grant("B-Keep")
     beta = f.tab("B-Keep")["profile_id"]
 
     def entry(profile, title=None):
@@ -274,12 +303,14 @@ def exercise(f):
     stale(decoy)
     old_decoy = entry(new_alpha, "A-Decoy")
     f.settings(new_alpha, a_window, "A-Keep")
-    f.desktop.click(a.pid, DISABLE)
-    wait_for(lambda: f.desktop.button(a.pid, {ENABLE}), "Permission did not turn off")
+    f.wait_settings("Recently closed access is on for this profile.")
+    f.desktop.settings_button()
+    f.wait_settings("Recently closed access is off for this profile.")
     denied_profile = f.tab("A-Keep")["profile_id"]
     f.error("permission_denied", "--profile", denied_profile, "recent", "--json")
     f.error("permission_denied" if new_alpha == denied_profile else "stale_target", "restore", old_decoy)
-    f.grant(a, "A-Keep")
+    f.desktop.navigate(SETTINGS)
+    f.grant("A-Keep")
     stale(old_decoy)
     assert entry(f.tab("A-Keep")["profile_id"], "A-Decoy") != old_decoy
     restore(b_ref, "tab")

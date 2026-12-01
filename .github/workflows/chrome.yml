@@ -25,7 +25,7 @@ jobs:
           CHROME_FOR_TESTING: ${{ steps.chrome.outputs.chrome-path }}
         run: xvfb-run -a python3 scripts/live-native.py target/debug/chromectl "$CHROME_FOR_TESTING"
       - name: Install desktop input and accessibility tools
-        run: sudo apt-get update -qq && sudo apt-get install -y xdotool python3-pyatspi at-spi2-core
+        run: sudo apt-get update -qq && sudo apt-get install -y xdotool xclip python3-pyatspi at-spi2-core
       - name: Verify recent-session consent and exact restoration
         env:
           CHROME_FOR_TESTING: ${{ steps.chrome.outputs.chrome-path }}
