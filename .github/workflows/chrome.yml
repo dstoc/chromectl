@@ -30,3 +30,7 @@ jobs:
         env:
           CHROME_FOR_TESTING: ${{ steps.chrome.outputs.chrome-path }}
         run: dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/live-sessions.py target/debug/chromectl "$CHROME_FOR_TESTING"
+      - name: Verify the Chrome toolbar action and session consent popup
+        env:
+          CHROME_FOR_TESTING: ${{ steps.chrome.outputs.chrome-path }}
+        run: dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/live-toolbar.py target/debug/chromectl "$CHROME_FOR_TESTING"
