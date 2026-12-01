@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/dstoc/chromectl/compare/v0.1.0...v0.1.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* package the Linux binary before publishing releases ([91dd226](https://github.com/dstoc/chromectl/commit/91dd22613f6257d529deeadc3156d3421b321b53))
+
 ## 0.1.0 (2026-12-01)
 
 
