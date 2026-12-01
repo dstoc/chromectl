@@ -25,30 +25,31 @@ class ChromeUI:
         self.desktop = desktop
 
     def controls(self):
-        stack = list(pyatspi.Registry.getDesktop(0))
+        stack = [(node, False) for node in pyatspi.Registry.getDesktop(0)]
         while stack:
-            node = stack.pop()
+            node, document = stack.pop()
             if node is None:
                 continue
             try:
                 name = node.name or ""
                 role = node.getRoleName()
-                if name and ("button" in role or "menu item" in role):
-                    yield name, role, node
-                stack.extend(node)
+                document = document or role.startswith("document")
+                if name and ("button" in role or "menu item" in role or role == "switch"):
+                    yield name, role, node, document
+                stack.extend((child, document) for child in node)
             except (LookupError, RuntimeError, GLib.Error):
                 continue
 
-    def click(self, label, match):
+    def click(self, label, match, *, web_only=False):
         evidence = Counter()
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             evidence.clear()
-            for name, role, node in self.controls():
+            for name, role, node, document in self.controls():
                 # Report only fixture-related labels if diagnostics are needed.
                 safe = any(s in name.lower() for s in ("extension", "chromectl", "recently closed", "access off"))
                 evidence[(role, name[:90] if safe else "(other)")] += 1
-                if match(name):
+                if match(name) and (document or not web_only):
                     try:
                         x, y, w, h = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
                     except (LookupError, RuntimeError, GLib.Error):
@@ -69,7 +70,8 @@ def exercise(f):
 
     def show_popup(window):
         f.desktop.focus_window(window)
-        ui.click("Extensions toolbar button", lambda n: n == "Extensions" or n.startswith("Extensions:"))
+        ui.click("Extensions toolbar button", lambda n: n in {"Extensions", "Extensions menu"}
+                 or (n.startswith("Extensions ") and n.endswith("Select to open menu")))
         ui.click("chromectl action in Extensions menu",
                  lambda n: n == "chromectl" or n.startswith(("chromectl\n", "chromectl,")))
         def popup_text():
@@ -90,13 +92,34 @@ def exercise(f):
     f.error("permission_denied", "recent", "--json")
     print("Chrome's toolbar popup disclosed the permission; Keep access off left it denied.", flush=True)
 
-    # Loading the same unpacked extension on normal profile restart must not grant it.
-    browser.terminate()
-    browser.wait(timeout=10)
-    _, window, _ = f.browser("toolbar", "Toolbar-Keep")
-    profile = f.tab("Toolbar-Keep")["profile_id"]
+    # Reload the extension through its Chrome details page, leaving the same tab open.
+    keep = f.tab("Toolbar-Keep")
+    f.desktop.key("Escape")
+    f.desktop.key("ctrl+t")
+    extension_id = sessions["SETTINGS"].split("/")[2]
+    details = f"chrome://extensions/?id={extension_id}"
+    f.desktop.navigate(details)
+    wait_for(lambda: any(row["url"] == details for row in f.tabs()), "Missing extension details")
+    ui.click("unpacked extension Reload", lambda n: n == "Reload", web_only=True)
+
+    def reconnected():
+        result = subprocess.run([f.cli, "tabs", "--json"], env=f.env, capture_output=True, timeout=5)
+        payload = json.loads(result.stdout)
+        if result.returncode == 1 and payload.get("error", {}).get("code") == "not_connected":
+            return None
+        assert result.returncode == 0 and not result.stderr
+        for row in payload["tabs"]:
+            if row["title"] == "Toolbar-Keep" and row["profile_id"] != keep["profile_id"]:
+                assert (row["tab_id"], row["window_id"]) == (keep["tab_id"], keep["window_id"])
+                return row["profile_id"]
+        return None
+
+    profile = wait_for(reconnected, "Extension Reload did not start a new profile connection")
+    assert browser.poll() is None
     f.error("permission_denied", "--profile", profile, "recent", "--json")
-    print("The restarted profile loaded the companion with permission still off.", flush=True)
+    f.desktop.key("ctrl+w")
+    wait_for(lambda: [r["title"] for r in f.tabs()] == ["Toolbar-Keep"], "Extension details did not close")
+    print("Chrome reloaded the unpacked extension in place; the same live tab remained and sessions stayed off.", flush=True)
 
     show_popup(window)
     ui.click("Enable recently closed tabs and windows", lambda n: n == "Enable recently closed tabs and windows")
