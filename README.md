@@ -38,4 +38,4 @@ Run `scripts/all-checks.sh` with the pinned Rust toolchain and Node.js. The defa
 
 See the [proposal](docs/proposal.md), [manifesto](manifesto.md), and [contributor guidelines](AGENTS.md).
 
-The Chrome native messaging CI job separately starts Chrome for Testing with a disposable profile. To run the same check on Linux, use `python3 scripts/live-native.py /absolute/path/to/chromectl /absolute/path/to/chrome-for-testing`. The browser must permit unpacked extensions.
+The Chrome native messaging CI job separately starts Chrome for Testing with two disposable profiles on a virtual X display. To run the same check on Linux, use `xvfb-run -a python3 scripts/live-native.py /absolute/path/to/chromectl /absolute/path/to/chrome-for-testing`. The browser must permit unpacked extensions.
