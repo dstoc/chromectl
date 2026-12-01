@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "permission_denied",
+    "message": "Recently closed sessions are disabled for this Chrome profile."
+  },
+  "schema_version": 1
+}

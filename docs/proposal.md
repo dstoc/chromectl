@@ -74,7 +74,7 @@ Install the local host and unpacked extension, report connection status with `ch
 
 - `chromectl devices`
 
-- `chromectl restore SESSION_ID`
+- `chromectl restore SESSION_REF`
 
 Recently closed windows and tabs should retain their distinct session identities.
 
@@ -119,7 +119,7 @@ The first slice requires only these extension permissions:
 
 - nativeMessaging
 
-Add `sessions` only when recently closed and synced tabs are implemented. History and bookmarks stay out unless explicitly added later. Do not request broad host access, debugger, screenshots, page contents or browsing history for Cue.
+For the recently closed milestone, declare `sessions` as an optional permission. The user can grant it separately in each profile. Local listing and restore work independently of synced devices. History and bookmarks stay out unless explicitly added later. Do not request broad host access, debugger, screenshots, page contents or browsing history for Cue.
 
 ## Data model
 
@@ -353,7 +353,7 @@ See [the manifesto](../manifesto.md) and [the contributor guidelines](../AGENTS.
 
 4. Add explicit open, close, reload and URL matching actions as needed.
 
-5. Add recently closed tabs and synced devices when Cue needs them; introduce `sessions` at that point.
+5. Add opt-in listing and exact restore of recently closed local tabs and whole windows. Evaluate synced devices separately when Cue needs them.
 
 6. Consider subscriptions and packaging improvements only after there is a client that needs them.
 

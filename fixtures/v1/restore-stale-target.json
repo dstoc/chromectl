@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "stale_target",
+    "message": "The session reference is no longer valid."
+  },
+  "schema_version": 1
+}

@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "sessions": [
+    {
+      "session_ref": "s1.73e989d4944276dc7600a40819b34050.d0be403d-9770-446f-b5cf-343e0bfd3cd1",
+      "profile_id": "73e989d4944276dc7600a40819b34050",
+      "profile_label": null,
+      "kind": "tab",
+      "last_modified_s": 1700000001,
+      "title": "Notebook",
+      "url": "about:blank#notebook",
+      "tab_count": 1
+    }
+  ],
+  "warnings": [
+    {
+      "profile_id": "57d8c13e485266b6c10f83e3e159c171",
+      "code": "permission_denied",
+      "message": "Recently closed sessions are disabled for this Chrome profile."
+    }
+  ]
+}

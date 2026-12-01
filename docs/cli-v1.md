@@ -33,4 +33,27 @@ Run `chromectl focus TAB_REF` or `chromectl focus TAB_REF --json`. Both forms wr
 - An expired reference or a tab closed before activation returns exit 1 with `stale_target`, including when all profiles have disconnected. Refresh the snapshot to get a current reference.
 - If the caller's deadline expires before a response arrives, the CLI returns exit 1 with `timeout`. Chrome may already have started the requested action. Query the current state before deciding whether to issue another action.
 
+## List and restore recently closed entries
+
+Use `chromectl recent --json` for a snapshot across connected profiles or `chromectl --profile PROFILE_ID recent --json` for one profile. Profiles that have granted the optional `sessions` permission can return up to 25 top-level entries each. A window contributes one row, even when it contains several tabs. Entries are ordered by descending `last_modified_s`.
+
+A successful snapshot contains `schema_version: 1`, `sessions`, and `warnings`. Each session has these fields.
+
+| Field | Value |
+| --- | --- |
+| `session_ref` | Opaque reference for restoring this entry on the issuing profile connection. |
+| `profile_id`, `profile_label` | Connection ID and nullable display label. |
+| `kind` | `tab` or `window`. |
+| `last_modified_s` | Chrome's last-modified time in Unix epoch seconds. |
+| `title`, `url` | For a tab, strings when available. For a window, both are null. |
+| `tab_count` | One for a single tab or the number of tabs in the closed window. |
+
+An enabled profile with an empty recently closed list returns exit 0 with `sessions: []`. A connected profile with access off returns `permission_denied`. When at least one profile returns a valid list, the command exits 0 and reports each disabled profile in `warnings`. If every connected profile in the selection has access off, the command exits 1 with a `permission_denied` error. If none are connected, the error is `not_connected`. A profile whose response exceeds the 1 MiB native message limit returns `unavailable`. Consumers should inspect these codes before displaying an empty list.
+
+Both `chromectl restore SESSION_REF` and `chromectl restore SESSION_REF --json` return `{"schema_version":1,"restored":true,"kind":"tab"}` or the corresponding `window` result. Success means Chrome reported a restored entry of the selected kind. Live-tab and session references have separate uses. A consumed entry, an expired connection, or an unrecognized reference returns `stale_target`. A restore directed to a connected profile with access off returns `permission_denied`. After revocation and re-enablement, obtain a new reference by listing again.
+
+The extension checks access before sending the exact restore to Chrome. Revoking access invalidates the profile’s references immediately. A request already sent to Chrome can still complete. If Chrome confirms the restore within the deadline, the CLI reports the restored kind.
+
+Restore has the same two-second budget as focus. A timeout after dispatch can leave the outcome unknown. Inspect the current state before issuing another restore. The CLI never retries automatically. Diagnostics omit browser titles, URLs, and Chrome's raw error messages.
+
 The [v1 fixtures](../fixtures/v1) contain the CLI help text and example JSON captured with disposable inputs. Consumers can import the specimens directly into their tests.

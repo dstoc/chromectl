@@ -17,7 +17,7 @@ The installer embeds the matching extension in the executable. It writes the ext
 
 The installer checks that you own the `chromectl`, `extension`, and `NativeMessagingHosts` directories and that their group and other write bits are clear. When choosing custom paths, check every parent directory, including any symlink targets and their parents. Only trusted accounts should be able to modify the installed files or the registered executable, or replace any directory along those paths.
 
-The host registration allows only `chrome-extension://fbebcdbjhhaapckapokefcbliemflipo/`. The public key in the extension manifest keeps this ID stable. Anyone can copy this public key. The integrity of an unpacked extension depends on who can modify its files. The extension requests `nativeMessaging` and `tabs`.
+The host registration allows only `chrome-extension://fbebcdbjhhaapckapokefcbliemflipo/`. The public key in the extension manifest keeps this ID stable. Anyone can copy this public key. The integrity of an unpacked extension depends on who can modify its files. The extension requires `nativeMessaging` and `tabs` for live commands.
 
 ## Query connected profiles
 
@@ -34,10 +34,27 @@ Use the profile ID printed by `status`. Each profile connection gets a new ID wh
 
 The [v1 CLI contract](docs/cli-v1.md) includes response formats, exit codes, and executable specimens for consumers.
 
+## Recently closed tabs and windows
+
+Recently closed access is off by default in each profile. Existing live commands work with it off. To enable it, open the **chromectl** extension from Chrome’s extensions menu in the profile you want to use. Read the disclosure and choose **Enable recently closed tabs and windows**. The extension asks Chrome to grant the optional `sessions` permission. Chrome describes it as “Read your browsing history on all your signed-in devices.” chromectl uses it only to list and restore recently closed local entries. Chrome may grant this optional permission without a second dialog.
+
+```sh
+chromectl recent --json
+chromectl --profile PROFILE_ID recent --json
+chromectl restore SESSION_REF
+```
+
+Pass the complete `session_ref` from a recent listing. A window row restores the whole window. To revoke access in a profile, open the same extension control and choose **Disable recently closed tabs and windows**. Revocation invalidates references issued by that profile. Installing or reloading this update does not request access.
+
 ## Development
 
 Run `scripts/all-checks.sh` with the pinned Rust toolchain and Node.js. The default checks use synthetic data and temporary directories. The routing tests start real host and CLI processes with synthetic native messages.
 
 See the [proposal](docs/proposal.md), [manifesto](manifesto.md), and [contributor guidelines](AGENTS.md).
 
-The Chrome native messaging CI job separately starts Chrome for Testing with two disposable profiles on a virtual X display. To run the same check on Linux, use `xvfb-run -a python3 scripts/live-native.py /absolute/path/to/chromectl /absolute/path/to/chrome-for-testing`. The browser must permit unpacked extensions.
+The Chrome native messaging CI job starts Chrome for Testing with disposable profiles on a virtual X display. To run the live checks on Linux, supply paths to the built CLI and a browser that permits unpacked extensions. The sessions check also needs `xdotool`, `xclip`, AT-SPI and a Python interpreter with `pyatspi`.
+
+```sh
+xvfb-run -a python3 scripts/live-native.py /path/to/chromectl /path/to/chrome-for-testing
+dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/live-sessions.py /path/to/chromectl /path/to/chrome-for-testing
+```

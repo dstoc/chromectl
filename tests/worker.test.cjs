@@ -16,7 +16,7 @@ function event() {
   };
 }
 
-function startWorker(tabs = {}, windows = {}) {
+function startWorker(tabs = {}, windows = {}, extra = {}) {
   const timers = new Map();
   const ports = [];
   let nextTimer = 0;
@@ -38,7 +38,7 @@ function startWorker(tabs = {}, windows = {}) {
     },
   };
   runInNewContext(worker, {
-    chrome: {runtime, tabs: {TAB_ID_NONE: -1, ...tabs}, windows},
+    chrome: {runtime, tabs: {TAB_ID_NONE: -1, ...tabs}, windows, permissions: {onRemoved: event()}, ...extra},
     crypto: require("node:crypto").webcrypto,
     TextEncoder,
     setTimeout(callback, delay) {
@@ -322,5 +322,218 @@ test("late activation cannot focus a window after disconnect or timeout", async 
     assert.equal(windowCalls, 0);
     if (reason === "timeout") assert.equal((await response(port, 2)).error.code, "timeout");
     else assert.equal(port.messages.length, 1);
+  }
+});
+
+function sessionTab(id, extra = {}) {
+  return {lastModified: 10, tab: {sessionId: id, title: "tab", url: "about:blank", ...extra}};
+}
+
+function sessionWindow(id) {
+  return {lastModified: 11, window: {sessionId: id, tabs: [sessionTab("13").tab, sessionTab("14").tab]}};
+}
+
+function startSessions(rows) {
+  const state = {granted: true, rows, listCalls: 0, restores: []};
+  const permissions = {
+    onRemoved: event(),
+    contains(value) {
+      assert.deepEqual(structuredClone(value), {permissions: ["sessions"]});
+      return state.granted;
+    },
+  };
+  const sessions = {
+    getRecentlyClosed(filter) {
+      state.listCalls++;
+      assert.deepEqual(structuredClone(filter), {maxResults: 25});
+      return state.rows;
+    },
+    restore(id) {
+      state.restores.push(id);
+      return state.restored;
+    },
+  };
+  const fixture = startWorker({}, {}, {permissions, sessions});
+  const [port] = fixture.ports;
+  acknowledge(port);
+  function send(id, method, params = {}, deadline = Date.now() + 2000, activePort = port) {
+    activePort.onMessage.emit({protocol_version: 1, id, method, params, deadline_ms: deadline});
+  }
+  async function call(id, method, params) {
+    send(id, method, params);
+    return response(port, id);
+  }
+  function revoke() {
+    state.granted = false;
+    permissions.onRemoved.emit({permissions: ["sessions"]});
+  }
+  return {state, sessions, port, send, call, revoke, fixture};
+}
+
+test("recent lists exact top-level local tab and window identities", async () => {
+  const {state, call} = startSessions([
+    sessionTab("1", {title: "", url: undefined}), sessionWindow("2"), sessionTab("other.8"), {group: {}},
+  ]);
+  const {sessions} = (await call(2, "recent")).result;
+  assert.equal(sessions.length, 2);
+  const [tab, win] = sessions;
+  assert.match(tab.key, /^[a-f0-9-]{36}$/);
+  assert.notEqual(tab.key, win.key);
+  assert.deepEqual(tab, {key: tab.key, title: "", url: null, kind: "tab", last_modified_s: 10, tab_count: 1});
+  assert.deepEqual(win, {key: win.key, title: null, url: null, kind: "window", last_modified_s: 11, tab_count: 2});
+  assert.deepEqual((await call(3, "recent")).result.sessions, sessions);
+  for (const [index, key] of ["2", "13", "other.8"].entries()) {
+    assert.equal((await call(4 + index, "restore", {key})).error.code, "stale_target");
+  }
+  state.restored = {window: {id: 200, tabs: []}};
+  assert.deepEqual((await call(8, "restore", {key: win.key})).result, {restored: true, kind: "window"});
+  assert.deepEqual(state.restores, ["2"]);
+});
+
+test("sessions require an active grant and a fresh exact match before restoring", async () => {
+  const {state, call, revoke} = startSessions([sessionTab("1")]);
+  revoke();
+  assert.equal((await call(2, "recent")).error.code, "permission_denied");
+  assert.equal((await call(3, "restore", {key: "1"})).error.code, "permission_denied");
+  assert.equal(state.listCalls, 0);
+  state.granted = true;
+  const [initial] = (await call(4, "recent")).result.sessions;
+  revoke();
+  state.granted = true;
+  assert.equal((await call(5, "restore", {key: initial.key})).error.code, "stale_target");
+  const [tab] = (await call(6, "recent")).result.sessions;
+  assert.notEqual(initial.key, tab.key);
+  state.rows = [sessionWindow("1")];
+  assert.equal((await call(7, "restore", {key: tab.key})).error.code, "stale_target");
+  const [win] = (await call(8, "recent")).result.sessions;
+  state.rows = [];
+  assert.equal((await call(9, "restore", {key: win.key})).error.code, "stale_target");
+  assert.deepEqual(state.restores, []);
+});
+
+test("concurrent restores dispatch the exact Chrome session ID at most once", async () => {
+  const {state, call, send, port, sessions} = startSessions([sessionTab("1")]);
+  const [tab] = (await call(2, "recent")).result.sessions;
+  const waiting = [];
+  sessions.restore = id => {
+    state.restores.push(id);
+    return new Promise(resolve => waiting.push(resolve));
+  };
+  const {key} = tab;
+  send(3, "restore", {key});
+  send(4, "restore", {key});
+  // Allow both workers to reach revalidation; only the first can dispatch.
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(state.restores, ["1"]);
+  waiting[0]({tab: {id: 7}});
+  const replies = await Promise.all([response(port, 3), response(port, 4)]);
+  assert.deepEqual(replies.find(r => r.result)?.result, {restored: true, kind: "tab"});
+  assert.equal(replies.find(r => r.error)?.error.code, "stale_target");
+  assert.equal((await call(5, "restore", {key})).error.code, "stale_target");
+});
+
+test("revocation and regrant during a list cannot publish old rows or dispatch restore", async () => {
+  for (const method of ["recent", "restore"]) {
+    const {state, sessions, call, send, port, revoke} = startSessions([sessionTab("1")]);
+    const [{key}] = (await call(2, "recent")).result.sessions;
+    let resume;
+    sessions.getRecentlyClosed = () => new Promise(resolve => { resume = resolve; });
+    send(3, method, method === "recent" ? {} : {key});
+    await new Promise(resolve => setImmediate(resolve));
+    revoke();
+    state.granted = true;
+    resume([sessionTab("1")]);
+    assert.equal((await response(port, 3)).error.code, "permission_denied");
+    assert.equal((await call(4, "restore", {key})).error.code, "stale_target");
+    assert.deepEqual(state.restores, []);
+  }
+});
+
+test("revocation after restore dispatch preserves Chrome's confirmation and invalidates old keys", async () => {
+  const {state, sessions, call, send, port, revoke} = startSessions([sessionTab("1")]);
+  const [{key}] = (await call(2, "recent")).result.sessions;
+  let confirm;
+  sessions.restore = id => {
+    state.restores.push(id);
+    return new Promise(resolve => { confirm = resolve; });
+  };
+  send(3, "restore", {key});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(state.restores, ["1"]);
+  revoke();
+  assert.equal((await call(4, "recent")).error.code, "permission_denied");
+  confirm({tab: {id: 7, title: "Private title", url: "https://private.invalid/"}});
+  assert.deepEqual((await response(port, 3)).result, {restored: true, kind: "tab"});
+  state.granted = true;
+  assert.equal((await call(5, "restore", {key})).error.code, "stale_target");
+  assert.deepEqual(state.restores, ["1"]);
+});
+
+test("pending old snapshots cannot reissue a consumed ref", async () => {
+  const {state, sessions, call, send, port} = startSessions([sessionTab("1")]);
+  const [{key}] = (await call(2, "recent")).result.sessions;
+  state.restored = {tab: {id: 54}};
+  let resume;
+  const healthy = sessions.getRecentlyClosed;
+  sessions.getRecentlyClosed = () => new Promise(resolve => { resume = resolve; });
+  send(3, "recent");
+  await new Promise(resolve => setImmediate(resolve));
+  sessions.getRecentlyClosed = healthy;
+  assert.equal((await call(4, "restore", {key})).result.restored, true);
+  resume(state.rows);
+  assert.equal((await response(port, 3)).error.code, "unavailable");
+  assert.deepEqual((await call(5, "recent")).result.sessions, []);
+  assert.deepEqual(state.restores, ["1"]);
+});
+
+test("oversized lists and Chrome failures omit private diagnostics", async () => {
+  const {state, sessions, call} = startSessions([sessionTab("1", {title: "界".repeat(360_000)})]);
+  assert.equal((await call(2, "recent")).error.code, "unavailable");
+  state.rows = [sessionTab("1")];
+  let [{key}] = (await call(3, "recent")).result.sessions;
+  sessions.restore = () => { throw new Error('Invalid session id: "1".'); };
+  assert.equal((await call(4, "restore", {key})).error.code, "stale_target");
+  state.rows = [sessionTab("2")];
+  [{key}] = (await call(5, "recent")).result.sessions;
+  sessions.restore = () => { throw new Error("https://private.invalid/"); };
+  const reply = await call(6, "restore", {key});
+  assert.equal(reply.error.code, "unavailable");
+  assert.doesNotMatch(JSON.stringify(reply), /private/);
+});
+
+test("a tab-strip edit lock consumes the old reference and permits a fresh selection", async () => {
+  const {state, sessions, call} = startSessions([sessionTab("1")]);
+  const [{key}] = (await call(2, "recent")).result.sessions;
+  sessions.restore = () => {
+    throw new Error("Tabs cannot be edited right now (user may be dragging a tab).");
+  };
+  assert.equal((await call(3, "restore", {key})).error.code, "unavailable");
+  const [fresh] = (await call(4, "recent")).result.sessions;
+  assert.notEqual(key, fresh.key);
+  assert.equal((await call(5, "restore", {key})).error.code, "stale_target");
+  assert.deepEqual(state.restores, []);
+});
+
+test("a disconnected port or expired request cannot initiate a restore after revalidation", async () => {
+  for (const reason of ["disconnect", "timeout"]) {
+    const {state, sessions, call, send, port, fixture} = startSessions([sessionTab("1")]);
+    const [{key}] = (await call(2, "recent")).result.sessions;
+    let resume;
+    sessions.getRecentlyClosed = () => new Promise(resolve => { resume = resolve; });
+    send(3, "restore", {key});
+    await new Promise(resolve => setImmediate(resolve));
+    if (reason === "disconnect") port.onDisconnect.emit();
+    else fixture.runNextTimer();
+    resume(state.rows);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(state.restores, []);
+    if (reason === "timeout") assert.equal((await response(port, 3)).error.code, "timeout");
+    else {
+      fixture.runNextTimer();
+      const next = fixture.ports[1];
+      acknowledge(next);
+      send(4, "restore", {key}, Date.now() + 2000, next);
+      assert.equal((await response(next, 4)).error.code, "stale_target");
+    }
   }
 });
