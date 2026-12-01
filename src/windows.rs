@@ -4,13 +4,22 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{collections::HashSet, time::Instant};
+use std::{collections::HashSet, num::NonZeroU16, time::Instant};
+
+#[derive(Deserialize, Serialize)]
+struct Dimensions {
+    width: NonZeroU16,
+    height: NonZeroU16,
+}
 
 #[derive(Deserialize)]
 struct ObservedWindow {
     window_id: i32,
     key: String,
     focused: bool,
+    // A missing or invalid size discards only this optional pair.
+    #[serde(flatten)]
+    dimensions: Option<Dimensions>,
 }
 
 #[derive(Deserialize)]
@@ -24,6 +33,8 @@ struct Window {
     window_id: i32,
     window_ref: String,
     focused: bool,
+    #[serde(flatten)]
+    dimensions: Option<Dimensions>,
 }
 
 #[derive(Serialize)]
@@ -58,6 +69,7 @@ pub(crate) fn read(profile: &str, deadline: Instant) -> Result<Vec<Profile>, Pro
             window_id: observed_window.window_id,
             window_ref,
             focused: observed_window.focused,
+            dimensions: observed_window.dimensions,
         });
     }
     windows.sort_unstable_by_key(|window| window.window_id);

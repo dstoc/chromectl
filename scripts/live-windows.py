@@ -134,6 +134,42 @@ def verify_windows(f):
     by_id = {w["window_id"]: w["window_ref"] for w in before["windows"]}
     destination = by_id[moved_tab["window_id"]]
     assert original == by_id[keep["window_id"]] != destination
+
+    def client_size():
+        output = f.desktop.xdo("getwindowgeometry", "--shell", a_win)
+        geometry = dict(line.split("=", 1) for line in output.splitlines())
+        return int(geometry["WIDTH"]), int(geometry["HEIGHT"])
+
+    # Query Openbox's decorations separately from the Chrome client geometry.
+    frame = subprocess.check_output(["xprop", "-id", a_win, "-notype", "_NET_FRAME_EXTENTS"],
+                                    env=f.env, text=True, timeout=5)
+    extents = frame.partition(" = ")[2]
+    left, right, top, bottom = map(int, extents.split(",")) if extents else (0, 0, 0, 0)
+    previous_offset = None
+    for width, height in ((760, 620), (940, 500)):
+        f.desktop.xdo("windowsize", a_win, width, height)
+        wait_for(lambda: client_size() == (width, height), "X11 did not apply the requested Chrome client size")
+
+        def observed_size():
+            profile = original_focused()
+            if not profile:
+                return None
+            assert profile["focus_epoch"] == before["focus_epoch"], "Resize changed the focus epoch"
+            window = next(w for w in profile["windows"] if w["window_id"] == keep["window_id"])
+            assert window["window_ref"] == original, "Resize changed the window reference"
+            size = window.get("width"), window.get("height")
+            if size in ((width, height), (width + left + right, height + top + bottom)):
+                return size
+            return None
+
+        actual = wait_for(observed_size, f"Chrome dimensions did not match the {width} x {height} X11 window")
+        offset = actual[0] - width, actual[1] - height
+        if previous_offset is not None:
+            assert offset == previous_offset, "The Chrome and X11 resize deltas differed"
+        previous_offset = offset
+        print(f"X11 client {width} x {height}, Chrome outer {actual[0]} x {actual[1]}. "
+              "Window reference and focus epoch stayed equal.", flush=True)
+
     # There is no observation request between these two X11 focus transitions.
     activate(moved_win)
     activate(a_win)
