@@ -1,14 +1,26 @@
 # chromectl
 
-A local, scriptable interface to the Chrome session you already use. The planned first slice lets a client such as [Cue](https://github.com/dstoc/cue) list tabs across connected profiles and focus one without starting a debug session.
+chromectl connects a local command to Chrome through a Manifest V3 extension. Chrome starts the same executable as a native messaging host for each profile that loads the extension.
 
-**Status:** repository scaffold. Only `--help` and `--version` work today. Running the binary neither connects to Chrome nor modifies a profile.
+## Install on Linux
+
+Build the executable and keep it at a stable path. Run these commands from the repository.
 
 ```sh
-cargo run --locked -- --help
-scripts/all-checks.sh
+cargo install --locked --path .
+chromectl install
 ```
 
-Read the [proposal](docs/proposal.md) for the CLI/JSON contract, native host registration and milestones; the [manifesto](manifesto.md) for project boundaries; and [AGENTS.md](AGENTS.md) for checks and contribution conventions.
+In each participating profile, open `chrome://extensions`, enable Developer mode, and choose **Load unpacked**. Select the directory printed by the installer. To update, repeat the two commands and reload the extension in each profile.
 
-The release workflow prepares draft releases only. Publishing starts once a tagged Linux binary and its version-matched extension can be packaged and tested together. No installable browser integration ships from this scaffold.
+The installer embeds the matching extension in the executable. It writes the extension to `$XDG_DATA_HOME/chromectl/extension` (default `~/.local/share/chromectl/extension`). It registers the current executable at its absolute path in Chrome's per-user `NativeMessagingHosts/dev.dstoc.chromectl.json`. By default, the Chrome user data directory is `~/.config/google-chrome`. If you start Chrome with a custom user data directory, set `CHROME_USER_DATA_DIR` to the same absolute path when you run the installer.
+
+The host registration allows only `chrome-extension://fbebcdbjhhaapckapokefcbliemflipo/`. The public key in the extension manifest keeps this ID stable. Anyone can copy this public key. The integrity of an unpacked extension depends on who can modify its files. The extension requests `nativeMessaging` and `tabs`.
+
+## Development
+
+Run `scripts/all-checks.sh` with the pinned Rust toolchain and Node.js. The default checks use synthetic data and temporary directories. The installer and native handshake are available in this slice. Tab listing and focus are planned for the next slices.
+
+See the [proposal](docs/proposal.md), [manifesto](manifesto.md), and [contributor guidelines](AGENTS.md).
+
+The Chrome native messaging CI job separately starts Chrome for Testing with a disposable profile. To run the same check on Linux, use `python3 scripts/live-native.py /absolute/path/to/chromectl /absolute/path/to/chrome-for-testing`. The browser must permit unpacked extensions.

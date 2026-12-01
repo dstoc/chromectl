@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "chromectl",
+  "description": "Connect this Chrome profile to the local chromectl command.",
+  "version": "0.0.0.1",
+  "version_name": "0.0.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArT4b0qllcLpfmKvSSn1UNbHjGoD/93YdAVoHGKe4hEiTDx5RPHEIqeUntTpGn48tDPGxnPtnGwUK2BrTsX6yeiYEGF4IXfUJIUgO99A7KVAqZxXlt0UeaXhga13nn0nRNjXUo1ibXazk9D2oLxzfELrnyieFh0qTEgiCxRuJvLppSJDlTnKUTKS6DpcDdCXiUodYJTCixOjsDdRS3s+j/C32KgQdl6s9FGRvNrgE3jPJlzknYERjuTB1blzY2k90KgKceIgk7XJiKL9QqNJiMHIAniE9g4vwyEFvtrgbD5r7v13kgVgBTwMvZaytgjDPNaDOUrerKpsdCGeUqBwikQIDAQAB",
+  "permissions": ["nativeMessaging", "tabs"],
+  "background": {"service_worker": "worker.js"}
+}
