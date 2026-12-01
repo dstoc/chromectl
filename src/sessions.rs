@@ -95,7 +95,7 @@ pub(crate) fn recent(profile: &str, deadline: Instant) -> Result<Vec<Session>, P
         };
         if !valid_kind
             || details.last_modified_s > (1 << 53) - 1
-            || !transport::valid_session_key(&entry.key)
+            || !transport::valid_uuid_v4(&entry.key)
         {
             return Err(Problem::Unavailable);
         }
@@ -115,8 +115,7 @@ pub(crate) fn recent(profile: &str, deadline: Instant) -> Result<Vec<Session>, P
 
 fn target(reference: &str) -> Option<(&str, &str)> {
     let (profile, key) = reference.strip_prefix("s1.")?.split_once('.')?;
-    (transport::valid_profile(profile) && transport::valid_session_key(key))
-        .then_some((profile, key))
+    (transport::valid_profile(profile) && transport::valid_uuid_v4(key)).then_some((profile, key))
 }
 
 fn restore_once(reference: &str) -> Result<Value, Problem> {

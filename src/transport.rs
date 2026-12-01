@@ -75,7 +75,7 @@ pub(crate) fn valid_profile(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-pub(crate) fn valid_session_key(key: &str) -> bool {
+pub(crate) fn valid_uuid_v4(key: &str) -> bool {
     key.len() == 36
         && key.bytes().enumerate().all(|(index, byte)| match index {
             8 | 13 | 18 | 23 => byte == b'-',
@@ -291,14 +291,14 @@ impl Request {
             return false;
         };
         match self.method.as_str() {
-            "status" | "recent" => params.is_empty(),
+            "status" | "recent" | "windows" => params.is_empty(),
             "tabs" => {
                 params.len() == 1
                     && params
                         .get("cursor")
                         .is_some_and(|c| c.is_null() || c.as_str().is_some_and(|s| s.len() <= 256))
             }
-            "focus" => {
+            "focus" | "focus_window" => {
                 params.len() == 1
                     && params
                         .get("tab_id")
@@ -310,7 +310,7 @@ impl Request {
                     && params
                         .get("key")
                         .and_then(Value::as_str)
-                        .is_some_and(valid_session_key)
+                        .is_some_and(valid_uuid_v4)
             }
             _ => false,
         }
@@ -319,7 +319,10 @@ impl Request {
     fn native_message(&self, id: u64, deadline_ms: u64) -> Value {
         let mut message =
             json!({"protocol_version":VERSION,"id":id,"method":self.method,"params":self.params});
-        if matches!(self.method.as_str(), "focus" | "recent" | "restore") {
+        if matches!(
+            self.method.as_str(),
+            "focus" | "focus_window" | "recent" | "restore" | "windows"
+        ) {
             message["deadline_ms"] = json!(deadline_ms);
         }
         message
@@ -493,6 +496,8 @@ mod tests {
         for (method, params) in [
             ("tabs", json!({"cursor":null})),
             ("focus", json!({"tab_id":42})),
+            ("focus_window", json!({"tab_id":42})),
+            ("windows", json!({})),
             ("recent", json!({})),
             (
                 "restore",

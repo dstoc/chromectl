@@ -30,6 +30,10 @@ fn unsupported_calls_return_usage_errors_without_data() {
     for args in [
         &[][..],
         &["tabs", "--bogus"],
+        &["windows"],
+        &["--profile", "other", "windows", "--json"],
+        &["focus", "--window-receipt", "--json"],
+        &["focus", "token", "--window-receipt"],
         &["restore"],
         &["restore", "token", "--wrong"],
         &["--profile", "other", "restore", "token"],

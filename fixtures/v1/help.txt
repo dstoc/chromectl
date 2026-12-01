@@ -1,7 +1,9 @@
 Usage: chromectl install
        chromectl [--profile PROFILE_ID] status [--json]
        chromectl [--profile PROFILE_ID] tabs [--json]
+       chromectl windows --json
        chromectl focus TAB_REF [--json]
+       chromectl focus TAB_REF --window-receipt --json
        chromectl [--profile PROFILE_ID] recent [--json]
        chromectl restore SESSION_REF [--json]
        chromectl --help | --version
@@ -9,6 +11,7 @@ Usage: chromectl install
   install    Install the companion extension and register the native host for this user.
   status     List connected Chrome profiles.
   tabs       List live tabs in the connected profiles.
+  windows    Observe normal Chrome windows and their focus state.
   focus      Activate the selected tab and request focus for its window.
   recent     List recently closed tabs and windows from opted-in profiles.
   restore    Reopen the selected tab or whole window in its original profile.

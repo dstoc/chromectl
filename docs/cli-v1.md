@@ -33,6 +33,16 @@ Run `chromectl focus TAB_REF` or `chromectl focus TAB_REF --json`. Both forms wr
 - An expired reference or a tab closed before activation returns exit 1 with `stale_target`, including when all profiles have disconnected. Refresh the snapshot to get a current reference.
 - If the caller's deadline expires before a response arrives, the CLI returns exit 1 with `timeout`. Chrome may already have started the requested action. Query the current state before deciding whether to issue another action.
 
+## Observe normal browser windows
+
+Run `chromectl windows --json` to sample the normal Chrome windows in each connected profile. The result contains `schema_version`, `profiles` and `warnings`. Each successful profile contributes its `profile_id`, an opaque `focus_epoch`, and a `windows` array. A window has a numeric `window_id`, an opaque `window_ref`, and Chrome’s boolean `focused` flag. An empty array means the profile has no normal windows. The command requests window metadata without populating tabs.
+
+Use `window_ref` to identify the same window across observations on one connection. Closing the window or replacing the connection invalidates that identity. Within a profile connection, the worker changes the epoch for every delivered focus or window lifecycle event, including focus loss. A switch from A to B and back to A can therefore change the epoch even when both snapshots show A focused.
+
+These observations describe events delivered to the Chrome extension. The compositor has its own event stream. A consumer learning a browser-to-desktop association needs evidence that both observations refer to the same focus interval. Matching titles, matching endpoints, or a Chrome focus-request acknowledgement cannot establish that association. Treat warnings, gaps, conflicting focus claims and changes of generation as insufficient evidence.
+
+Use `chromectl focus TAB_REF --window-receipt --json` when the caller needs the window containing the activated tab. The result includes the existing activation and focus-request outcomes plus `activated_window_ref`. The worker gets the window ID from Chrome’s exact tab activation reply. A caller can compare the returned reference with a previously observed window even if the tab moved after listing. A null reference means the worker could not establish the containing normal window’s lifetime. Chrome’s `window_focus_requested` result describes the window-focus request separately.
+
 ## List and restore recently closed entries
 
 Use `chromectl recent --json` for a snapshot across connected profiles or `chromectl --profile PROFILE_ID recent --json` for one profile. Profiles that have granted the optional `sessions` permission can return up to 25 top-level entries each. A window contributes one row, even when it contains several tabs. Entries are ordered by descending `last_modified_s`.
