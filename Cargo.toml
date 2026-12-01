@@ -1,6 +1,6 @@
 [package]
 name = "chromectl"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 description = "Local command-line access to Chrome through a companion extension"
 license = "MIT"
