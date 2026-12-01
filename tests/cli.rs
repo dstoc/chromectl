@@ -29,7 +29,7 @@ fn help_lists_the_installer() {
 fn unsupported_calls_return_usage_errors_without_data() {
     for args in [
         &[][..],
-        &["tabs", "--json"],
+        &["tabs", "--bogus"],
         &["--version", "extra"],
         &["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"],
     ] {

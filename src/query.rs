@@ -1,0 +1,320 @@
+use crate::transport;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    io::{self, Write},
+    num::NonZeroU32,
+    process::ExitCode,
+    thread,
+    time::{Duration, Instant},
+};
+
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+const PARALLEL_PROFILES: usize = 16;
+const MAX_TABS: usize = 65_536;
+const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Serialize)]
+struct Profile {
+    profile_id: String,
+    profile_label: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct TabData {
+    window_id: NonZeroU32,
+    tab_id: NonZeroU32,
+    title: String,
+    url: String,
+    active: bool,
+    #[serde(deserialize_with = "Option::deserialize")]
+    last_accessed_ms: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct Tab {
+    #[serde(flatten)]
+    profile: Profile,
+    tab_ref: String,
+    #[serde(flatten)]
+    data: TabData,
+}
+
+#[derive(Deserialize)]
+struct Page {
+    tabs: Vec<TabData>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    next_cursor: Option<String>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Problem {
+    NotConnected,
+    Timeout,
+    Unavailable,
+}
+
+impl Problem {
+    fn detail(self) -> (&'static str, &'static str) {
+        match self {
+            Self::NotConnected => ("not_connected", "No matching Chrome profile is connected."),
+            Self::Timeout => (
+                "timeout",
+                "The Chrome profile did not respond before the deadline.",
+            ),
+            Self::Unavailable => (
+                "unavailable",
+                "The Chrome profile could not complete the request.",
+            ),
+        }
+    }
+}
+
+impl From<io::Error> for Problem {
+    fn from(error: io::Error) -> Self {
+        use io::ErrorKind::*;
+        match error.kind() {
+            TimedOut | WouldBlock => Self::Timeout,
+            NotFound | ConnectionRefused => Self::NotConnected,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+fn request(
+    profile: &str,
+    method: &str,
+    params: Value,
+    deadline: Instant,
+) -> Result<Value, Problem> {
+    if Instant::now() >= deadline {
+        return Err(Problem::Timeout);
+    }
+    let mut reply = transport::call(profile, method, params, deadline)?;
+    if let Some(result) = reply.get_mut("result") {
+        return Ok(result.take());
+    }
+    Err(match reply["error"]["code"].as_str() {
+        Some("timeout") => Problem::Timeout,
+        Some("not_connected") => Problem::NotConnected,
+        _ => Problem::Unavailable,
+    })
+}
+
+fn read_tabs(profile: &str, deadline: Instant) -> Result<Vec<Tab>, Problem> {
+    let mut tabs = Vec::new();
+    let mut ids = HashSet::new();
+    let mut text_bytes = 0;
+    let mut cursor: Option<String> = None;
+    loop {
+        let result = request(profile, "tabs", json!({"cursor": cursor}), deadline)?;
+        let page: Page = serde_json::from_value(result).map_err(|_| Problem::Unavailable)?;
+        if tabs.len() + page.tabs.len() > MAX_TABS
+            || (page.tabs.is_empty() && page.next_cursor.is_some())
+        {
+            return Err(Problem::Unavailable);
+        }
+        for data in page.tabs {
+            text_bytes += data.title.len() + data.url.len();
+            if text_bytes > MAX_TEXT_BYTES
+                || data.window_id.get() > i32::MAX as u32
+                || data.tab_id.get() > i32::MAX as u32
+                || !ids.insert(data.tab_id)
+            {
+                return Err(Problem::Unavailable);
+            }
+            tabs.push(Tab {
+                profile: Profile {
+                    profile_id: profile.to_owned(),
+                    profile_label: None,
+                },
+                tab_ref: format!("{profile}.{}", data.tab_id),
+                data,
+            });
+        }
+        match page.next_cursor {
+            None => break,
+            Some(next)
+                if !next.is_empty() && next.len() <= 256 && cursor.as_ref() != Some(&next) =>
+            {
+                cursor = Some(next);
+            }
+            Some(_) => return Err(Problem::Unavailable),
+        }
+    }
+    tabs.sort_unstable_by_key(|tab| (tab.data.window_id, tab.data.tab_id));
+    Ok(tabs)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Rows {
+    Profiles(Vec<Profile>),
+    Tabs(Vec<Tab>),
+}
+
+#[derive(Serialize)]
+struct Warning {
+    profile_id: String,
+    code: &'static str,
+    message: &'static str,
+}
+
+#[derive(Serialize)]
+struct Snapshot {
+    schema_version: u8,
+    #[serde(flatten)]
+    rows: Rows,
+    warnings: Vec<Warning>,
+}
+
+fn read_status(profile: &str, deadline: Instant) -> Result<Vec<Profile>, Problem> {
+    #[derive(Deserialize)]
+    struct Status {
+        #[serde(deserialize_with = "Option::deserialize")]
+        profile_label: Option<String>,
+    }
+    let result = request(profile, "status", json!({}), deadline)?;
+    let status: Status = serde_json::from_value(result).map_err(|_| Problem::Unavailable)?;
+    Ok(vec![Profile {
+        profile_id: profile.to_owned(),
+        profile_label: status.profile_label,
+    }])
+}
+
+fn collect<T: Send>(
+    profiles: &[String],
+    deadline: Instant,
+    query: fn(&str, Instant) -> Result<Vec<T>, Problem>,
+) -> (Vec<T>, Vec<Warning>) {
+    let mut rows = Vec::new();
+    let mut warnings = Vec::new();
+    // Reserve time for later profiles even when every connection in an early batch stalls.
+    let batches = profiles.chunks(PARALLEL_PROFILES);
+    let total = batches.len();
+    for (index, batch) in batches.enumerate() {
+        let now = Instant::now();
+        let remaining = u32::try_from(total - index).unwrap_or(u32::MAX);
+        let slice = deadline.saturating_duration_since(now) / remaining;
+        let batch_deadline = now + slice;
+        thread::scope(|scope| {
+            let workers: Vec<_> = batch
+                .iter()
+                .map(|profile| {
+                    let worker = thread::Builder::new()
+                        .spawn_scoped(scope, move || query(profile, batch_deadline));
+                    (profile, worker)
+                })
+                .collect();
+            for (profile, worker) in workers {
+                let result = worker
+                    .map_err(|_| Problem::Unavailable)
+                    .and_then(|worker| worker.join().unwrap_or(Err(Problem::Unavailable)));
+                match result {
+                    Ok(values) => rows.extend(values),
+                    Err(problem) => {
+                        let (code, message) = problem.detail();
+                        warnings.push(Warning {
+                            profile_id: profile.clone(),
+                            code,
+                            message,
+                        });
+                    }
+                }
+            }
+        });
+    }
+    (rows, warnings)
+}
+
+fn snapshot(method: &str, selected: Option<&str>) -> Result<Snapshot, Problem> {
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    let mut profiles = transport::discover()?;
+    profiles.retain(|id| selected.is_none_or(|selected| id == selected));
+    profiles.sort_unstable();
+
+    let (rows, warnings) = if method == "tabs" {
+        let (tabs, warnings) = collect(&profiles, deadline, read_tabs);
+        (Rows::Tabs(tabs), warnings)
+    } else {
+        let (profiles, warnings) = collect(&profiles, deadline, read_status);
+        (Rows::Profiles(profiles), warnings)
+    };
+    if warnings.len() == profiles.len() {
+        if !warnings.is_empty() && warnings.iter().all(|w| w.code == "timeout") {
+            return Err(Problem::Timeout);
+        }
+        if warnings.iter().any(|w| w.code != "not_connected") {
+            return Err(Problem::Unavailable);
+        }
+        if method == "tabs" {
+            return Err(Problem::NotConnected);
+        }
+    }
+    Ok(Snapshot {
+        schema_version: 1,
+        rows,
+        warnings,
+    })
+}
+
+pub(crate) fn write_json(value: &impl Serialize) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    serde_json::to_writer(&mut out, value)?;
+    writeln!(out)
+}
+
+impl Snapshot {
+    fn display(&self, json: bool) -> io::Result<()> {
+        if json {
+            return write_json(self);
+        }
+        let mut out = io::stdout().lock();
+        match &self.rows {
+            Rows::Tabs(tabs) => {
+                for tab in tabs {
+                    writeln!(
+                        out,
+                        "{}\t{}\t{}",
+                        tab.tab_ref,
+                        tab.data.title.escape_debug(),
+                        tab.data.url.escape_debug()
+                    )?;
+                }
+            }
+            Rows::Profiles(profiles) => {
+                if profiles.is_empty() {
+                    writeln!(out, "No connected Chrome profiles.")?;
+                }
+                for profile in profiles {
+                    writeln!(out, "{}", profile.profile_id)?;
+                }
+            }
+        }
+        for warning in &self.warnings {
+            eprintln!("{}: {}", warning.profile_id, warning.message);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn runtime_error(json: bool, code: &str, message: &str) -> ExitCode {
+    if json {
+        let _ = write_json(&json!({"schema_version":1, "error":{"code":code, "message":message}}));
+    } else {
+        eprintln!("{code}: {message}");
+    }
+    ExitCode::FAILURE
+}
+
+pub(crate) fn run(method: &str, profile: Option<&str>, json: bool) -> ExitCode {
+    match snapshot(method, profile) {
+        Ok(snapshot) if snapshot.display(json).is_ok() => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::FAILURE,
+        Err(problem) => {
+            let (code, message) = problem.detail();
+            runtime_error(json, code, message)
+        }
+    }
+}

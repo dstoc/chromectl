@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "not_connected",
+    "message": "No matching Chrome profile is connected."
+  },
+  "schema_version": 1
+}

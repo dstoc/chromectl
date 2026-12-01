@@ -19,9 +19,21 @@ The installer checks that you own the `chromectl`, `extension`, and `NativeMessa
 
 The host registration allows only `chrome-extension://fbebcdbjhhaapckapokefcbliemflipo/`. The public key in the extension manifest keeps this ID stable. Anyone can copy this public key. The integrity of an unpacked extension depends on who can modify its files. The extension requests `nativeMessaging` and `tabs`.
 
+## Query connected profiles
+
+```sh
+chromectl status --json
+chromectl tabs --json
+chromectl --profile PROFILE_ID tabs --json
+```
+
+Use the profile ID printed by `status`. Each profile connection gets a new ID when Chrome reconnects. The native host listens on a per-connection Unix socket in `$XDG_RUNTIME_DIR/chromectl`. Both directories must be owned by the user with mode `0700`. The host restricts its socket to mode `0600` and exits when Chrome disconnects.
+
+The [v1 CLI contract](docs/cli-v1.md) includes response formats, exit codes, and executable specimens for consumers.
+
 ## Development
 
-Run `scripts/all-checks.sh` with the pinned Rust toolchain and Node.js. The default checks use synthetic data and temporary directories. The installer and native handshake are available in this slice. Tab listing and focus are planned for the next slices.
+Run `scripts/all-checks.sh` with the pinned Rust toolchain and Node.js. The default checks use synthetic data and temporary directories. The routing tests start real host and CLI processes with synthetic native messages.
 
 See the [proposal](docs/proposal.md), [manifesto](manifesto.md), and [contributor guidelines](AGENTS.md).
 
