@@ -7,6 +7,7 @@ mod synced;
 mod transport;
 mod windows;
 
+use clap::{Arg, ArgAction, Command, builder::NonEmptyStringValueParser};
 use std::{env, ffi::OsString, process::ExitCode};
 
 const HELP: &str = "Usage: chromectl install
@@ -36,64 +37,111 @@ fn usage() -> ExitCode {
     ExitCode::from(2)
 }
 
-fn run(args: &[OsString]) -> ExitCode {
-    if let [command, reference, flags @ ..] = args
+fn flag(name: &'static str) -> Arg {
+    Arg::new(name).long(name).action(ArgAction::SetTrue)
+}
+
+fn cli() -> Command {
+    let action = |name| {
+        Command::new(name)
+            .arg(Arg::new("reference").required(true).last(true))
+            .arg(flag("json"))
+    };
+    Command::new("chromectl")
+        .no_binary_name(true)
+        .disable_help_flag(true)
+        .disable_help_subcommand(true)
+        .arg(flag("help").exclusive(true))
+        .arg(flag("version").exclusive(true))
+        .arg(
+            Arg::new("profile")
+                .long("profile")
+                .allow_hyphen_values(true)
+                .value_parser(NonEmptyStringValueParser::new()),
+        )
+        .subcommands(
+            ["status", "tabs", "recent", "synced-tabs"]
+                .map(|name| Command::new(name).arg(flag("json"))),
+        )
+        .subcommand(Command::new("windows").arg(flag("json").required(true)))
+        .subcommand(action("focus").arg(flag("window-receipt").requires("json")))
+        .subcommand(action("restore"))
+        .subcommand(action("open-synced"))
+        .subcommand(Command::new("install"))
+}
+
+fn run(mut args: Vec<OsString>) -> ExitCode {
+    if matches!(args.as_slice(), [origin] if origin == install::ORIGIN) {
+        return finish(native::run().map_err(Into::into));
+    }
+
+    // An action's first operand is opaque, including a literal "--" or "--json".
+    // Pass it after Clap's end-of-options marker so it cannot become an option.
+    if let [command, reference, ..] = args.as_slice()
         && matches!(command.to_str(), Some("focus" | "restore" | "open-synced"))
     {
-        let window_receipt = command == "focus"
-            && matches!(flags, [opt, flag] if opt == "--window-receipt" && flag == "--json");
         if (command == "focus" && reference == "--window-receipt")
             || (command != "focus" && reference == "--json")
-            || (!flags.is_empty()
-                && !window_receipt
-                && !matches!(flags, [flag] if flag == "--json"))
         {
             return usage();
         }
-        return match reference.to_str() {
-            Some(reference) if command == "restore" => sessions::restore(reference),
-            Some(reference) if command == "open-synced" => synced::open(reference),
-            Some(reference) => focus::run(reference, window_receipt),
-            None => usage(),
-        };
-    }
-    let (profile, command) = match args {
-        [flag, id, rest @ ..] if flag == "--profile" => match id.to_str() {
-            Some(id) if !id.is_empty() => (Some(id), rest),
-            _ => return usage(),
-        },
-        _ => (None, args),
-    };
-    let (command, json) = match command {
-        [command] => (command.to_str(), false),
-        [command, flag] if flag == "--json" => (command.to_str(), true),
-        _ => return usage(),
-    };
-    if command == Some("synced-tabs") {
-        return query::run("synced_tabs", profile, json);
-    }
-    if let Some(method @ ("tabs" | "status" | "recent")) = command {
-        return query::run(method, profile, json);
-    }
-    if command == Some("windows") && json && profile.is_none() {
-        return query::run("windows", None, true);
-    }
-    if profile.is_some() || json {
+        let reference = args.remove(1);
+        args.push("--".into());
+        args.push(reference);
+    } else if args.last().is_some_and(|arg| arg == "--") {
         return usage();
     }
-    let result = match command {
-        Some("--version") => {
-            println!("chromectl {}", env!("CARGO_PKG_VERSION"));
-            Ok(())
-        }
-        Some("--help") => {
-            println!("{HELP}");
-            Ok(())
-        }
-        Some("install") => install::install(),
-        Some(install::ORIGIN) => native::run().map_err(Into::into),
-        _ => return usage(),
+
+    // v1 takes the profile ID in a separate argument.
+    let profile_prefix = args.first().is_some_and(|arg| arg == "--profile");
+    let Ok(matches) = cli().try_get_matches_from(args) else {
+        return usage();
     };
+    if matches.get_flag("help") || matches.get_flag("version") {
+        if matches.subcommand().is_some() {
+            return usage();
+        }
+        if matches.get_flag("help") {
+            println!("{HELP}");
+        } else {
+            println!("chromectl {}", env!("CARGO_PKG_VERSION"));
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    let profile = matches.get_one::<String>("profile").map(String::as_str);
+    if profile.is_some() && !profile_prefix {
+        return usage();
+    }
+    let Some((command, options)) = matches.subcommand() else {
+        return usage();
+    };
+    match command {
+        "status" | "tabs" | "recent" | "synced-tabs" => {
+            let method = if command == "synced-tabs" {
+                "synced_tabs"
+            } else {
+                command
+            };
+            query::run(method, profile, options.get_flag("json"))
+        }
+        _ if profile.is_some() => usage(),
+        "windows" => query::run("windows", None, true),
+        "install" => finish(install::install()),
+        "focus" => {
+            let receipt = options.get_flag("window-receipt");
+            if receipt && options.index_of("window-receipt") > options.index_of("json") {
+                return usage();
+            }
+            focus::run(options.get_one::<String>("reference").unwrap(), receipt)
+        }
+        "restore" => sessions::restore(options.get_one::<String>("reference").unwrap()),
+        "open-synced" => synced::open(options.get_one::<String>("reference").unwrap()),
+        _ => usage(),
+    }
+}
+
+fn finish(result: Result<(), Box<dyn std::error::Error>>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -104,5 +152,5 @@ fn run(args: &[OsString]) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    run(&env::args_os().skip(1).collect::<Vec<_>>())
+    run(env::args_os().skip(1).collect())
 }
