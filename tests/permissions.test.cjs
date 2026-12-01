@@ -11,12 +11,14 @@ const html = fs.readFileSync(path.join(extension, manifest.action.default_popup)
 const script = fs.readFileSync(path.join(extension, 'permissions.js'), 'utf8');
 const bothOff = {local: false, synced: false};
 
-function worker(granted, store = consent.memoryStore()) {
+function worker(granted, store = consent.memoryStore(), version = "0.1.1.1") {
   const listeners = {};
   const calls = [];
   const invalidated = [];
   const runtime = {
     id: consent.sender.id,
+    getManifest: () => ({version}),
+    onInstalled: {addListener(cb) { listeners.installed = cb; }},
     getURL: name => new URL(name, consent.popup).href,
     onMessage: {addListener(cb) { listeners.message = cb; }},
     sendMessage: message => new Promise(resolve => listeners.message(message, consent.sender, resolve)),
@@ -63,13 +65,15 @@ test('fresh consent is off and legacy Chrome consent selects only local sessions
   assert.match(html, /<script src="permissions\.js" defer><\/script>/);
   for (const legacy of [false, true]) {
     const w = worker(legacy);
+    assert.equal(await w.service.enabled('local'), false);
+    w.listeners.installed({reason: 'update', previousVersion: '0.1.1'});
     const ui = await openPopup(w);
     assert.equal(ui.status.textContent, `Recently closed access is ${legacy ? 'on' : 'off'} for this profile.`);
     assert.equal(ui['synced-status'].textContent, 'Synced tab access is off for this profile.');
     await ui['synced-decline'].click();
     assert.equal(ui.notice.textContent, 'No access was requested.');
     assert.deepEqual(w.calls, []);
-    assert.deepEqual(await w.store.read(), {local: legacy, synced: false});
+    assert.deepEqual(await w.store.read(), legacy ? {local: true, synced: false} : undefined);
   }
 });
 
@@ -113,7 +117,7 @@ test('a denied grant or unavailable preference store keeps the feature off', asy
   w.permissions.request = async () => false;
   await ui.enable.click();
   assert.equal(ui.notice.textContent, 'Chrome did not grant access.');
-  assert.deepEqual(await w.store.read(), bothOff);
+  assert.equal(await w.service.enabled('local'), false);
   const broken = worker(true, {read() { throw Error('database unavailable'); }});
   const unavailable = await openPopup(broken);
   assert.match(unavailable.status.textContent, /Could not check access/);
@@ -169,4 +173,65 @@ test('revocation during a settings write cannot revive the pending grant', async
   assert.equal(await w.service.enabled('synced'), false);
   assert.deepEqual(await store.read(), bothOff);
   assert.equal(ui['synced-status'].textContent, 'Synced tab access is off for this profile.');
+});
+
+test('missing split preferences default off after a cold start or a nonlegacy reload', async () => {
+  const original = worker(true, consent.memoryStore({local: false, synced: true}));
+  assert.equal(await original.service.enabled('synced'), true);
+  // Chrome retained its broad grant while evicting the extension's IndexedDB.
+  for (const details of [undefined, {reason: 'install'}, {reason: 'chrome_update'},
+    {reason: 'update', previousVersion: '0.1.1.1'}, {reason: 'update', previousVersion: '0.2.0'}]) {
+    const w = worker(true);
+    if (details) w.listeners.installed(details);
+    assert.equal(await w.service.enabled('synced'), false);
+    assert.equal(await w.service.enabled('local'), false);
+    assert.deepEqual(w.calls, []);
+  }
+  const sameLegacyVersion = worker(true, consent.memoryStore(), '0.1.1');
+  sameLegacyVersion.listeners.installed({reason: 'update', previousVersion: '0.1.1'});
+  assert.equal(await sameLegacyVersion.service.enabled('local'), false);
+});
+
+test('upgrade cannot convert a fresh grant or overwrite an existing synced-only choice', async () => {
+  const w = worker(false);
+  const ui = await openPopup(w);
+  await w.permissions.request({permissions: ['sessions']});
+  w.listeners.installed({reason: 'update', previousVersion: '0.1.1'});
+  assert.equal(await w.service.enabled('local'), false);
+  await ui['synced-enable'].click();
+  const restarted = worker(true, w.store);
+  restarted.listeners.installed({reason: 'update', previousVersion: '0.1.1'});
+  assert.equal(await restarted.service.enabled('synced'), true);
+  assert.equal(await restarted.service.enabled('local'), false);
+});
+
+test('a failed revocation write blocks the scope now, preserves its sibling, and retries', async () => {
+  const backing = consent.memoryStore({local: true, synced: true});
+  let fail = true;
+  const w = worker(true, {
+    read: backing.read,
+    async write(value) { if (fail) throw Error('disk full'); await backing.write(value); },
+  });
+  const ui = await openPopup(w);
+  await ui['synced-disable'].click();
+  assert.equal(ui['synced-status'].textContent, 'Synced tab access is off for this profile.');
+  assert.match(ui.notice.textContent, /could not be saved/);
+  assert.equal(await w.service.enabled('local'), true);
+  assert.equal(await w.service.enabled('synced'), false);
+  assert.deepEqual(w.calls, []);
+  fail = false;
+  await openPopup(w);
+  assert.deepEqual(await backing.read(), {local: true, synced: false});
+});
+
+test('opting out of the final scope removes the native grant even if storage fails', async () => {
+  const w = worker(true, {
+    async read() { return {local: false, synced: true}; },
+    async write() { throw Error('disk full'); },
+  });
+  const ui = await openPopup(w);
+  await ui['synced-disable'].click();
+  assert.deepEqual(w.calls, ['remove']);
+  assert.equal(await w.service.enabled('synced'), false);
+  assert.equal(await w.permissions.contains({permissions: ['sessions']}), false);
 });

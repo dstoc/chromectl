@@ -28,7 +28,7 @@ function startWorker(tabs = {}, windows = {}, extra = {}, choices) {
     onMessage: event(),
     onStartup: event(),
     onInstalled: event(),
-    getManifest() { return {version_name: version}; },
+    getManifest() { return {version, version_name: version}; },
     connectNative(host) {
       assert.equal(host, "dev.dstoc.chromectl");
       const port = {
@@ -577,7 +577,7 @@ function startSessions(rows) {
       return state.restored;
     },
   };
-  const fixture = startWorker({}, {}, {permissions, sessions});
+  const fixture = startWorker({}, {}, {permissions, sessions}, {local: true, synced: false});
   const [port] = fixture.ports;
   acknowledge(port);
   function send(id, method, params = {}, deadline = Date.now() + 2000, activePort = port) {

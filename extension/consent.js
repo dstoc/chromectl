@@ -33,9 +33,12 @@ function sessionPreferenceStore() {
 function installSessionConsent(invalidate, store = sessionPreferenceStore()) {
   let pending = Promise.resolve();
   let choices;
+  let hasSettings = false;
+  let unsavedRevocation = false;
   let revision = 0;
-  let resetNeeded = false;
   const off = {local: false, synced: false};
+  // Only a grant that predates this worker can migrate on an extension update.
+  const initialGrant = (async () => chrome.permissions.contains(SESSIONS_GRANT))().catch(() => false);
 
   function serialize(operation) {
     const result = pending.then(operation);
@@ -46,62 +49,90 @@ function installSessionConsent(invalidate, store = sessionPreferenceStore()) {
   async function save(next) {
     await store.write(next);
     choices = next;
+    hasSettings = true;
+    unsavedRevocation = false;
   }
 
-  async function reset() {
-    await save(off);
-    resetNeeded = false;
+  function restrict(next) {
+    // Deny immediately even if the write fails. Later reads retry the write.
+    choices = next;
+    hasSettings = true;
+    unsavedRevocation = true;
+  }
+
+  async function retryRevocation() {
+    if (unsavedRevocation) {
+      try { await save(choices); } catch { /* Keep the in-memory restriction. */ }
+    }
   }
 
   async function read() {
-    const granted = await chrome.permissions.contains(SESSIONS_GRANT);
-    if (resetNeeded) await reset();
     if (choices === undefined) {
       const saved = await store.read();
-      if (saved === undefined) {
-        // Only the local feature existed before these preferences. The popup
-        // completes this migration before offering its first permission request.
-        await save({local: granted, synced: false});
-      } else if (scopes.every(scope => typeof saved?.[scope] === "boolean")) {
-        choices = saved;
+      hasSettings = saved !== undefined;
+      if (scopes.every(scope => typeof saved?.[scope] === "boolean")) {
+        choices = {local: saved.local, synced: saved.synced};
       } else {
-        await save(off);
+        // A cold read of a missing record grants nothing. Leave it absent so
+        // a genuine upgrade event can still migrate if a read arrived first.
+        choices = off;
       }
     }
+    const granted = await chrome.permissions.contains(SESSIONS_GRANT);
     if (!granted && (choices.local || choices.synced)) {
       for (const scope of scopes) invalidate(scope);
-      resetNeeded = true;
-      await reset();
+      restrict(off);
     }
+    await retryRevocation();
     return granted;
   }
 
   chrome.permissions.onRemoved.addListener(change => {
     if (!change.permissions?.includes("sessions")) return;
     revision++;
-    resetNeeded = true;
     for (const scope of scopes) invalidate(scope);
-    serialize(reset).catch(() => {});
+    serialize(async () => {
+      restrict(off);
+      await retryRevocation();
+    }).catch(() => {});
+  });
+
+  // These are the pre-split manifest versions that could grant local sessions.
+  // An unpacked reload can also report "update" with an identical version.
+  const localOnlyVersions = ["0.0.0.1", "0.1.0", "0.1.1"];
+  chrome.runtime.onInstalled.addListener(details => {
+    if (details?.reason !== "update" || !localOnlyVersions.includes(details.previousVersion) ||
+        localOnlyVersions.includes(chrome.runtime.getManifest().version)) return;
+    const atRevision = revision;
+    serialize(async () => {
+      if (await initialGrant && await read() && !hasSettings && revision === atRevision) {
+        await save({local: true, synced: false});
+      }
+    }).catch(() => {});
   });
 
   async function settings(message, atRevision) {
     const granted = await read();
     if (revision !== atRevision) throw Error("Permission changed.");
-    if (message.action === "read") return choices;
-    const {scope, enabled} = message;
-    if (message.action !== "set" || !scopes.includes(scope) || typeof enabled !== "boolean") {
-      throw Error("Invalid permission setting.");
+    if (message.action !== "read") {
+      const {scope, enabled} = message;
+      if (message.action !== "set" || !scopes.includes(scope) || typeof enabled !== "boolean") {
+        throw Error("Invalid permission setting.");
+      }
+      if (enabled) {
+        if (!granted) throw Error("Chrome permission unavailable.");
+        if (!choices[scope]) await save({...choices, [scope]: true});
+      } else {
+        invalidate(scope);
+        restrict({...choices, [scope]: false});
+        await retryRevocation();
+        if (!choices.local && !choices.synced && granted) {
+          const removed = await chrome.permissions.remove(SESSIONS_GRANT);
+          if (!removed && await chrome.permissions.contains(SESSIONS_GRANT)) throw Error("Chrome retained permission.");
+        }
+      }
     }
-    if (enabled && !granted) throw Error("Chrome permission unavailable.");
-    if (choices[scope] !== enabled) {
-      if (!enabled) invalidate(scope);
-      await save({...choices, [scope]: enabled});
-    }
-    if (!enabled && !choices.local && !choices.synced && granted) {
-      const removed = await chrome.permissions.remove(SESSIONS_GRANT);
-      if (!removed && await chrome.permissions.contains(SESSIONS_GRANT)) throw Error("Chrome retained permission.");
-    }
-    return choices;
+    return {choices, unsavedRevocation};
   }
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -111,7 +142,7 @@ function installSessionConsent(invalidate, store = sessionPreferenceStore()) {
     }
     const atRevision = revision;
     serialize(() => settings(message, atRevision)).then(
-      result => sendResponse({choices: result}), () => sendResponse({error: true}),
+      result => sendResponse(result), () => sendResponse({error: true}),
     );
     return true;
   });

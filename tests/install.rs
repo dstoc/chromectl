@@ -53,6 +53,9 @@ fn registration_allows_only_the_origin_derived_from_the_installed_public_key() {
     let manifest = read_json(&manifest_file);
     assert_eq!(manifest["manifest_version"], 3);
     assert_eq!(manifest["version_name"], env!("CARGO_PKG_VERSION"));
+    if env!("CARGO_PKG_VERSION") == "0.1.1" {
+        assert_eq!(manifest["version"], "0.1.1.1");
+    }
     assert!(
         manifest["version"]
             .as_str()

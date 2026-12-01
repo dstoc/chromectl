@@ -14,8 +14,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - run: rustup toolchain install
       - run: cargo build --locked
+      - name: Build the released v0.1.1 host and its embedded companion
+        run: |
+          legacy="$RUNNER_TEMP/chromectl-0.1.1"
+          mkdir "$legacy"
+          git archive a75df9d930b7009763ba20148d29195982d20014 | tar -x -C "$legacy"
+          cd "$legacy"
+          cargo build --locked
       - id: chrome
         uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2
         with:
@@ -26,3 +34,7 @@ jobs:
         env:
           CHROME_FOR_TESTING: ${{ steps.chrome.outputs.chrome-path }}
         run: dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/live-synced.py target/debug/chromectl "$CHROME_FOR_TESTING"
+      - name: Verify upgrade of an installed v0.1.1 local grant
+        env:
+          CHROME_FOR_TESTING: ${{ steps.chrome.outputs.chrome-path }}
+        run: dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/live-upgrade.py target/debug/chromectl "$RUNNER_TEMP/chromectl-0.1.1/target/debug/chromectl" "$CHROME_FOR_TESTING"

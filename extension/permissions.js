@@ -19,14 +19,17 @@ const notice = document.getElementById("notice");
 async function settings(action, change = {}) {
   const response = await chrome.runtime.sendMessage({type: "session-settings", action, ...change});
   if (response?.error || !response?.choices) throw Error("Settings unavailable.");
-  return response.choices;
+  return response;
 }
 
 async function refresh() {
-  let choices;
-  try { choices = await settings("read"); } catch {}
+  let state;
+  try { state = await settings("read"); } catch {}
+  if (state?.unsavedRevocation) {
+    notice.textContent = "Access is blocked for now, but the change could not be saved. Reopen this popup to retry before restarting Chrome.";
+  }
   for (const [scope, ui] of Object.entries(scopes)) {
-    const enabled = choices?.[scope];
+    const enabled = state?.choices[scope];
     ui.enable.hidden = ui.decline.hidden = enabled !== false;
     ui.disable.hidden = enabled !== true;
     ui.status.textContent = typeof enabled === "boolean"

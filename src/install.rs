@@ -88,10 +88,11 @@ fn extension_manifest() -> Result<Vec<u8>, Box<dyn Error>> {
         part.parse::<u16>()
             .map_err(|_| "Chrome version components must fit in 16 bits")?;
     }
-    manifest["version"] = json!(if version == "0.0.0" {
-        "0.0.0.1"
-    } else {
-        version
+    // Mark the consent change for unpacked updates built before the next release.
+    manifest["version"] = json!(match version {
+        "0.0.0" => "0.0.0.2",
+        "0.1.1" => "0.1.1.1",
+        other => other,
     });
     manifest["version_name"] = json!(env!("CARGO_PKG_VERSION"));
     Ok(serde_json::to_vec_pretty(&manifest)?)
