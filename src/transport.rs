@@ -376,10 +376,14 @@ fn serve_client(stream: UnixStream, id: u64, pending: &Pending) -> io::Result<()
     write_frame(&mut socket, &reply)
 }
 
-pub fn serve(input: &mut (impl Read + AsFd)) -> io::Result<()> {
-    let (_registration, listener) = Registration::bind()?;
+pub fn serve(input: &mut (impl Read + AsFd), hello_id: u32) -> io::Result<()> {
     let stdout = io::stdout();
     fcntl_setfl(&stdout, fcntl_getfl(&stdout)? | OFlags::NONBLOCK)?;
+    let (_registration, listener) = Registration::bind()?;
+    send_to_chrome(
+        &json!({"protocol_version":VERSION,"id":hello_id,"result":{"connected":true}}),
+        Instant::now() + HOST_TIMEOUT,
+    )?;
     let pending = Arc::new(Pending::default());
     // Each active client holds one strong reference. Only this loop admits clients.
     let clients = Arc::new(());

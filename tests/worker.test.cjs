@@ -1,9 +1,12 @@
 const assert = require("node:assert/strict");
-const {readFileSync} = require("node:fs");
+const {execFileSync, spawn} = require("node:child_process");
+const {chmodSync, readFileSync} = require("node:fs");
 const {test} = require("node:test");
 const {runInNewContext} = require("node:vm");
+const {binary, origin, send, frames, sandbox} = require("./support/native.cjs");
 
 const worker = readFileSync(require.resolve("../extension/worker.js"), "utf8");
+const version = execFileSync(binary, ["--version"], {encoding: "utf8"}).trim().split(" ")[1];
 
 function event() {
   const listeners = [];
@@ -20,7 +23,7 @@ function startWorker(tabs = {}, windows = {}) {
   const runtime = {
     onStartup: event(),
     onInstalled: event(),
-    getManifest() { return {version_name: "0.1.0"}; },
+    getManifest() { return {version_name: version}; },
     connectNative(host) {
       assert.equal(host, "dev.dstoc.chromectl");
       const port = {
@@ -66,7 +69,7 @@ test("one native connection survives startup and install events", () => {
   runtime.onInstalled.emit();
   assert.equal(ports.length, 1);
   assert.deepEqual(ports[0].messages, [{
-    protocol_version: 1, id: 1, method: "hello", params: {version_name: "0.1.0"},
+    protocol_version: 1, id: 1, method: "hello", params: {version_name: version},
   }]);
   acknowledge(ports[0]);
   assert.equal(timers.size, 0);
@@ -83,6 +86,28 @@ test("failed connections back off, a matching handshake resets the delay", () =>
   acknowledge(ports.at(-1));
   ports.at(-1).onDisconnect.emit();
   assert.equal(runNextTimer(), 250);
+});
+
+test("native registration failures preserve the worker's retry backoff", async t => {
+  const {env} = sandbox(t);
+  chmodSync(env.XDG_RUNTIME_DIR, 0o755);
+  const {ports, runNextTimer} = startWorker();
+  const delays = [];
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const port = ports.at(-1);
+    const host = spawn(binary, [origin], {env, timeout: 2000});
+    const exited = new Promise(resolve => host.once("close", resolve));
+    let diagnostics = "";
+    host.stderr.on("data", bytes => { diagnostics += bytes; });
+    send(host.stdin, port.messages[0]);
+    host.stdin.end();
+    for await (const reply of frames(host.stdout)) port.onMessage.emit(reply);
+    assert.equal(await exited, 1);
+    assert.match(diagnostics, /runtime directory/);
+    port.onDisconnect.emit();
+    delays.push(runNextTimer());
+  }
+  assert.deepEqual(delays, [250, 500, 1000]);
 });
 
 test("invalid or missing acknowledgements close the port and reconnect", () => {

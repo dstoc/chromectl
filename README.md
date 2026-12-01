@@ -15,6 +15,8 @@ In each participating profile, open `chrome://extensions`, enable Developer mode
 
 The installer embeds the matching extension in the executable. It writes the extension to `$XDG_DATA_HOME/chromectl/extension` (default `~/.local/share/chromectl/extension`). It registers the current executable at its absolute path in Chrome's per-user `NativeMessagingHosts/dev.dstoc.chromectl.json`. By default, the Chrome user data directory is `~/.config/google-chrome`. If you start Chrome with a custom user data directory, set `CHROME_USER_DATA_DIR` to the same absolute path when you run the installer.
 
+The installer checks that you own the `chromectl`, `extension`, and `NativeMessagingHosts` directories and that their group and other write bits are clear. When choosing custom paths, check every parent directory, including any symlink targets and their parents. Only trusted accounts should be able to modify the installed files or the registered executable, or replace any directory along those paths.
+
 The host registration allows only `chrome-extension://fbebcdbjhhaapckapokefcbliemflipo/`. The public key in the extension manifest keeps this ID stable. Anyone can copy this public key. The integrity of an unpacked extension depends on who can modify its files. The extension requests `nativeMessaging` and `tabs`.
 
 ## Query connected profiles

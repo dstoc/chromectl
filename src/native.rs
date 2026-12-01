@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::json;
 use std::io::{self, ErrorKind, Read, Write};
 
 const PROTOCOL_VERSION: u32 = 1;
@@ -52,9 +51,9 @@ struct HelloParams {
     version_name: String,
 }
 
-fn handshake(input: &mut impl Read, output: &mut impl Write) -> io::Result<bool> {
+fn read_hello(input: &mut impl Read) -> io::Result<Option<u32>> {
     let Some(hello) = read_frame::<Hello>(input)? else {
-        return Ok(false);
+        return Ok(None);
     };
     if hello.protocol_version != PROTOCOL_VERSION
         || hello.method != "hello"
@@ -62,22 +61,14 @@ fn handshake(input: &mut impl Read, output: &mut impl Write) -> io::Result<bool>
     {
         return Err(invalid("unsupported native handshake"));
     }
-    write_frame(
-        output,
-        &json!({
-            "protocol_version": PROTOCOL_VERSION,
-            "id": hello.id,
-            "result": {"connected": true}
-        }),
-    )?;
-    Ok(true)
+    Ok(Some(hello.id))
 }
 
 pub fn run() -> io::Result<()> {
     use std::os::fd::AsFd;
     let mut input = std::fs::File::from(io::stdin().as_fd().try_clone_to_owned()?);
-    if handshake(&mut input, &mut io::stdout().lock())? {
-        crate::transport::serve(&mut input)?;
+    if let Some(hello_id) = read_hello(&mut input)? {
+        crate::transport::serve(&mut input, hello_id)?;
     }
     Ok(())
 }
@@ -85,7 +76,7 @@ pub fn run() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
+    use serde_json::{Value, json};
 
     fn frame(payload: &[u8]) -> Vec<u8> {
         let mut bytes = (payload.len() as u32).to_ne_bytes().to_vec();
@@ -98,23 +89,12 @@ mod tests {
     }
 
     #[test]
-    fn acknowledges_the_request_id_and_exits_on_eof() {
-        let mut reply = Vec::new();
-        assert!(
-            handshake(
-                &mut hello(1, env!("CARGO_PKG_VERSION")).as_slice(),
-                &mut reply,
-            )
-            .unwrap()
-        );
-        let mut input = reply.as_slice();
-        let ack = read_frame::<Value>(&mut input).unwrap().unwrap();
+    fn validates_the_request_id_and_exits_on_eof() {
         assert_eq!(
-            ack,
-            json!({"protocol_version":1,"id":73,"result":{"connected":true}})
+            read_hello(&mut hello(1, env!("CARGO_PKG_VERSION")).as_slice()).unwrap(),
+            Some(73)
         );
-        assert!(input.is_empty());
-        assert!(!handshake(&mut &[][..], &mut reply).unwrap());
+        assert_eq!(read_hello(&mut &[][..]).unwrap(), None);
     }
 
     #[test]
@@ -147,10 +127,8 @@ mod tests {
 
     #[test]
     fn rejects_wrong_versions() {
-        let mut output = Vec::new();
         for bytes in [hello(2, env!("CARGO_PKG_VERSION")), hello(1, "unmatched")] {
-            assert!(handshake(&mut bytes.as_slice(), &mut output).is_err());
-            assert!(output.is_empty());
+            assert!(read_hello(&mut bytes.as_slice()).is_err());
         }
     }
 }
