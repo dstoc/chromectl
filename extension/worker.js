@@ -261,10 +261,13 @@ class LocalSessions {
     const epoch = this.epoch;
     const timeout = new RequestError("timeout", "Session request timed out.");
     let expired = false;
-    const check = () => {
-      if (epoch !== this.epoch) throw permissionDenied();
+    const checkConnectionAndDeadline = () => {
       if (currentSessions !== this) throw staleSession();
       if (expired || Date.now() >= deadline) throw timeout;
+    };
+    const check = () => {
+      if (epoch !== this.epoch) throw permissionDenied();
+      checkConnectionAndDeadline();
     };
     const checkPermission = async () => {
       check();
@@ -330,11 +333,12 @@ class LocalSessions {
         }
         throw new RequestError("unavailable", "Chrome could not confirm session restore.");
       }
-      await checkPermission();
-      check();
       if (!validId(restored?.[ref.kind]?.id) || (restored.tab && restored.window)) {
+        await checkPermission();
         throw new RequestError("unavailable", "Chrome could not confirm session restore.");
       }
+      // The grant covered dispatch. Acknowledge only the outcome and the kind already selected.
+      checkConnectionAndDeadline();
       return {restored: true, kind: ref.kind};
     };
     check();
@@ -361,7 +365,7 @@ async function respond(port, tabReader, message) {
       const sessions = currentSessions;
       const epoch = sessions.epoch;
       const result = await sessions.run(message.method, message.params, message.deadline_ms);
-      if (epoch !== sessions.epoch) throw permissionDenied();
+      if (message.method === "recent" && epoch !== sessions.epoch) throw permissionDenied();
       reply.result = result;
     } else if (message.method === "tabs" && (cursor === null || typeof cursor === "string")) {
       reply.result = await tabReader.read(cursor);

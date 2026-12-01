@@ -424,6 +424,26 @@ test("revocation and regrant during a list cannot publish old rows or dispatch r
   }
 });
 
+test("revocation after restore dispatch preserves Chrome's confirmation and invalidates old keys", async () => {
+  const {state, sessions, call, send, port, revoke} = startSessions([sessionTab("1")]);
+  const [{key}] = (await call(2, "recent")).result.sessions;
+  let confirm;
+  sessions.restore = id => {
+    state.restores.push(id);
+    return new Promise(resolve => { confirm = resolve; });
+  };
+  send(3, "restore", {key});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(state.restores, ["1"]);
+  revoke();
+  assert.equal((await call(4, "recent")).error.code, "permission_denied");
+  confirm({tab: {id: 7, title: "Private title", url: "https://private.invalid/"}});
+  assert.deepEqual((await response(port, 3)).result, {restored: true, kind: "tab"});
+  state.granted = true;
+  assert.equal((await call(5, "restore", {key})).error.code, "stale_target");
+  assert.deepEqual(state.restores, ["1"]);
+});
+
 test("pending old snapshots cannot reissue a consumed ref", async () => {
   const {state, sessions, call, send, port} = startSessions([sessionTab("1")]);
   const [{key}] = (await call(2, "recent")).result.sessions;
