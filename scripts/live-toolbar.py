@@ -129,7 +129,9 @@ def exercise(f):
         normalized = " ".join(text.split())
         assert "Read your browsing history on all your signed-in devices." in normalized
         assert "permission includes access to synced sessions." in normalized
-        assert "chromectl reads only local sessions when you run a command." in normalized
+        assert "Choose each feature separately for this profile." in normalized
+        assert "Enable synced tabs to list tabs Chrome has already synced from other devices" in normalized
+        assert "and open a selected tab locally." in normalized
         assert {tab["title"] for tab in f.tabs()} == {"Toolbar-Keep"}
 
     f.error("permission_denied", "recent", "--json")

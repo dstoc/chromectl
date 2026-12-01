@@ -1,3 +1,5 @@
+importScripts("consent.js");
+
 const HOST = "dev.dstoc.chromectl";
 const PROTOCOL_VERSION = 1;
 const HELLO_ID = 1;
@@ -15,6 +17,7 @@ const PAGE_BYTES = 1024 * 1024 - 256;
 let currentPort;
 let currentSessions;
 let currentWindows;
+let currentSynced;
 let retryTimer;
 let retryDelay = INITIAL_RETRY_MS;
 
@@ -283,8 +286,11 @@ async function focusTab(port, params, deadline, observer) {
   }
 }
 
-const SESSIONS_PERMISSION = {permissions: ["sessions"]};
-const MAX_RECENT = 25;
+const sessionConsent = installSessionConsent(scope => {
+  if (scope === "local") currentSessions?.revoke();
+  if (scope === "synced") currentSynced?.revoke();
+});
+const MAX_SESSION_RESULTS = 25;
 
 function permissionDenied() {
   return new RequestError("permission_denied", "Recently closed sessions are disabled for this profile.");
@@ -295,7 +301,7 @@ function staleSession() {
 }
 
 function localEntries(sessions) {
-  if (!Array.isArray(sessions) || sessions.length > MAX_RECENT) {
+  if (!Array.isArray(sessions) || sessions.length > MAX_SESSION_RESULTS) {
     throw new RequestError("unavailable", "Invalid recently closed list.");
   }
   const entries = [];
@@ -314,6 +320,50 @@ function localEntries(sessions) {
     entries.push({id, kind, item, modified: session.lastModified});
   }
   return entries;
+}
+
+// Both session features check their own grant before each Chrome read and action.
+// A Chrome request that outlives the caller still occupies its concurrency slot.
+async function withSessionAccess(owner, scope, deadline, operation) {
+  if (owner.pending >= MAX_SNAPSHOTS) throw new RequestError("unavailable", "Too many session requests.");
+  const epoch = owner.epoch;
+  const port = currentPort;
+  const denied = scope === "local" ? permissionDenied : syncedDenied;
+  const timeout = new RequestError("timeout", "Session request timed out.");
+  let expired = false;
+  const checkConnectionAndDeadline = () => {
+    if (currentPort !== port) throw scope === "local" ? staleSession() : staleSyncedTab();
+    if (expired || Date.now() >= deadline) throw timeout;
+  };
+  const check = () => {
+    if (owner.epoch !== epoch) throw denied();
+    checkConnectionAndDeadline();
+  };
+  const checkPermission = async () => {
+    check();
+    const granted = await sessionConsent.enabled(scope);
+    check();
+    if (!granted) {
+      owner.revoke();
+      throw denied();
+    }
+  };
+  const perform = async () => {
+    await checkPermission();
+    check();
+    return operation({check, checkPermission, checkConnectionAndDeadline});
+  };
+  check();
+  let timer;
+  const limit = new Promise((_, reject) => {
+    timer = setTimeout(() => { expired = true; reject(timeout); }, deadline - Date.now());
+  });
+  owner.pending++;
+  try {
+    return await Promise.race([perform().finally(() => { owner.pending--; }), limit]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 class LocalSessions {
@@ -370,36 +420,13 @@ class LocalSessions {
           typeof params.key !== "string" || Object.keys(params).length !== 1)) {
       throw new RequestError("unavailable", "Invalid session request.");
     }
-    if (this.pending >= MAX_SNAPSHOTS) throw new RequestError("unavailable", "Too many session requests.");
-    const epoch = this.epoch;
-    const timeout = new RequestError("timeout", "Session request timed out.");
-    let expired = false;
-    const checkConnectionAndDeadline = () => {
-      if (currentSessions !== this) throw staleSession();
-      if (expired || Date.now() >= deadline) throw timeout;
-    };
-    const check = () => {
-      if (epoch !== this.epoch) throw permissionDenied();
-      checkConnectionAndDeadline();
-    };
-    const checkPermission = async () => {
-      check();
-      const granted = await chrome.permissions.contains(SESSIONS_PERMISSION);
-      check();
-      if (!granted) {
-        this.revoke();
-        throw permissionDenied();
-      }
-    };
-    const perform = async () => {
-      await checkPermission();
-      check();
+    return withSessionAccess(this, "local", deadline, async ({check, checkPermission, checkConnectionAndDeadline}) => {
       const ref = method === "restore" && [...this.refs.values()].find(target => target.key === params.key);
       if (method === "restore" && (!ref || ref.claimed)) throw staleSession();
       const sequence = ++this.sequence;
       let raw;
       try {
-        raw = await chrome.sessions.getRecentlyClosed({maxResults: MAX_RECENT});
+        raw = await chrome.sessions.getRecentlyClosed({maxResults: MAX_SESSION_RESULTS});
       } catch {
         await checkPermission();
         throw new RequestError("unavailable", "Chrome could not list recently closed sessions.");
@@ -453,18 +480,131 @@ class LocalSessions {
       // The grant covered dispatch. Acknowledge only the outcome and the kind already selected.
       checkConnectionAndDeadline();
       return {restored: true, kind: ref.kind};
-    };
-    check();
-    let timer;
-    const limit = new Promise((_, reject) => {
-      timer = setTimeout(() => { expired = true; reject(timeout); }, deadline - Date.now());
     });
-    this.pending++;
-    try {
-      return await Promise.race([perform().finally(() => { this.pending--; }), limit]);
-    } finally {
-      clearTimeout(timer);
+  }
+}
+
+function syncedDenied() {
+  return new RequestError("permission_denied", "Synced tabs are disabled for this profile.");
+}
+
+function staleSyncedTab() {
+  return new RequestError("stale_target", "This synced tab is no longer available.");
+}
+
+function openableUrl(value) {
+  if (typeof value !== "string" || !/^https?:\/\/[^@/?#]+(?:[/?#]|$)/i.test(value) ||
+      /[\s\\\u0000-\u001f\u007f]/.test(value)) {
+    return false;
+  }
+  try {
+    const url = new URL(value);
+    return Boolean(url.hostname) && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+class SyncedTabs {
+  // Keep identities only while this port has synced consent. The URL is part of the selection.
+  refs = new Map();
+  epoch = 0;
+  sequence = 0;
+  applied = 0;
+  pending = 0;
+
+  revoke() {
+    this.epoch++;
+    this.refs.clear();
+  }
+
+  snapshot(devices, check) {
+    const invalid = () => new RequestError("unavailable", "Chrome returned an invalid synced tab list.");
+    const tooLarge = () => new RequestError("unavailable", "Synced tab list exceeds the size limit.");
+    const refs = new Map();
+    const identities = new Set();
+    const tabs = [];
+    const encoder = new TextEncoder();
+    let bytes = 0;
+    let visited = 0;
+    let identitySize = 0;
+    const visit = () => {
+      check();
+      if (++visited > 65_536) throw tooLarge();
+    };
+    if (!Array.isArray(devices)) throw invalid();
+    for (const device of devices) {
+      visit();
+      if (typeof device?.deviceName !== "string" || !Array.isArray(device.sessions)) throw invalid();
+      for (const session of device.sessions) {
+        visit();
+        const win = session?.window;
+        const windowId = win?.sessionId;
+        if (typeof windowId !== "string" || !windowId || !Array.isArray(win.tabs) ||
+            !Number.isSafeInteger(session.lastModified) || session.lastModified < 0) throw invalid();
+        for (const tab of win.tabs) {
+          visit();
+          const tabId = tab?.sessionId;
+          if (typeof tabId !== "string" || !tabId) throw invalid();
+          // IDs are opaque. Include their retained size even for non-openable entries.
+          identitySize += windowId.length + tabId.length;
+          if (identitySize > PAGE_BYTES) throw tooLarge();
+          const identity = JSON.stringify([windowId, tabId]);
+          if (identities.has(identity)) throw invalid();
+          identities.add(identity);
+          if (typeof tab.url === "string" && tab.url.length > PAGE_BYTES) throw tooLarge();
+          if (!openableUrl(tab.url)) continue;
+          const title = tab.title ?? "";
+          if (typeof title !== "string") throw invalid();
+          if (device.deviceName.length + title.length + tab.url.length > PAGE_BYTES) throw tooLarge();
+          let ref = this.refs.get(identity);
+          if (ref?.url !== tab.url) {
+            ref = {identity, url: tab.url, key: crypto.randomUUID()};
+          }
+          const row = {key: ref.key, device_name: device.deviceName, title, url: tab.url,
+                       last_modified_s: session.lastModified};
+          bytes += encoder.encode(JSON.stringify(row)).length + 1;
+          if (bytes > PAGE_BYTES) throw tooLarge();
+          refs.set(identity, ref);
+          tabs.push(row);
+        }
+      }
     }
+    check();
+    this.refs = refs;
+    return {tabs};
+  }
+
+  async run(method, params, deadline) {
+    if (!Number.isSafeInteger(deadline) || !params || Array.isArray(params) || typeof params !== "object" ||
+        (method === "synced_tabs" ? Object.keys(params).length !== 0 :
+          typeof params.key !== "string" || Object.keys(params).length !== 1)) {
+      throw new RequestError("unavailable", "Invalid synced tab request.");
+    }
+    return withSessionAccess(this, "synced", deadline, async ({check, checkPermission, checkConnectionAndDeadline}) => {
+      const selected = method === "open_synced" && [...this.refs.values()].find(ref => ref.key === params.key);
+      if (method === "open_synced" && !selected) throw staleSyncedTab();
+      const sequence = ++this.sequence;
+      let devices;
+      try {
+        devices = await chrome.sessions.getDevices({maxResults: MAX_SESSION_RESULTS});
+      } catch {
+        await checkPermission();
+        throw new RequestError("unavailable", "Chrome could not list synced tabs.");
+      }
+      await checkPermission();
+      check();
+      if (sequence < this.applied) throw new RequestError("unavailable", "Synced tab list changed.");
+      const result = this.snapshot(devices, check);
+      this.applied = sequence;
+      if (method === "synced_tabs") return result;
+      if (this.refs.get(selected.identity) !== selected) throw staleSyncedTab();
+      check();
+      const created = await chrome.tabs.create({url: selected.url, active: true});
+      checkConnectionAndDeadline();
+      if (!validId(created?.id)) throw new RequestError("unavailable", "Chrome did not confirm the new tab.");
+      return {opened: true};
+    });
   }
 }
 
@@ -481,6 +621,12 @@ async function respond(port, tabReader, message) {
       if (result.focus_epoch !== observer.focusEpoch) {
         throw new RequestError("unavailable", "Windows changed during observation.");
       }
+      reply.result = result;
+    } else if (message.method === "synced_tabs" || message.method === "open_synced") {
+      const synced = currentSynced;
+      const epoch = synced.epoch;
+      const result = await synced.run(message.method, message.params, message.deadline_ms);
+      if (message.method === "synced_tabs" && epoch !== synced.epoch) throw syncedDenied();
       reply.result = result;
     } else if (message.method === "recent" || message.method === "restore") {
       const sessions = currentSessions;
@@ -523,6 +669,7 @@ function connect() {
   currentPort = port;
   currentSessions = new LocalSessions();
   currentWindows = new WindowObserver();
+  currentSynced = new SyncedTabs();
   let ready = false;
   const tabReader = new TabReader();
 
@@ -532,6 +679,8 @@ function connect() {
     currentSessions.revoke();
     currentSessions = undefined;
     currentWindows = undefined;
+    currentSynced.revoke();
+    currentSynced = undefined;
     tabReader.close();
     clearTimeout(handshakeTimer);
     scheduleRetry();
@@ -584,7 +733,4 @@ chrome.runtime.onInstalled.addListener(connect);
 chrome.windows.onCreated.addListener(window => currentWindows?.lifetimeChanged(window.id));
 chrome.windows.onRemoved.addListener(id => currentWindows?.lifetimeChanged(id));
 chrome.windows.onFocusChanged.addListener(() => currentWindows?.focusChanged());
-chrome.permissions.onRemoved.addListener(change => {
-  if (change.permissions?.includes("sessions")) currentSessions?.revoke();
-});
 connect();

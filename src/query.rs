@@ -1,4 +1,4 @@
-use crate::{sessions, transport, windows};
+use crate::{sessions, synced, transport, windows};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -51,19 +51,22 @@ struct Page {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum Problem {
     NotConnected,
-    PermissionDenied,
+    PermissionDenied(&'static str),
     Timeout,
     Unavailable,
 }
 
 impl Problem {
+    fn denied(method: &str) -> Self {
+        Self::PermissionDenied(match method {
+            "synced_tabs" | "open_synced" => "Synced tabs are disabled for this Chrome profile.",
+            _ => "Recently closed sessions are disabled for this Chrome profile.",
+        })
+    }
     pub(crate) fn detail(self) -> (&'static str, &'static str) {
         match self {
             Self::NotConnected => ("not_connected", "No matching Chrome profile is connected."),
-            Self::PermissionDenied => (
-                "permission_denied",
-                "Recently closed sessions are disabled for this Chrome profile.",
-            ),
+            Self::PermissionDenied(message) => ("permission_denied", message),
             Self::Timeout => (
                 "timeout",
                 "The Chrome profile did not respond before the deadline.",
@@ -101,13 +104,15 @@ pub(crate) fn request(
         return Ok(result.take());
     }
     let error = &reply["error"];
-    let session_method = matches!(method, "recent" | "restore");
+    let session_method = matches!(method, "recent" | "restore" | "synced_tabs" | "open_synced");
     if session_method && !error["message"].is_string() {
         return Err(Problem::Unavailable);
     }
     Err(match error["code"].as_str() {
-        Some("permission_denied") if session_method => Problem::PermissionDenied,
-        Some("stale_target") if method == "restore" => Problem::NotConnected,
+        Some("permission_denied") if session_method => Problem::denied(method),
+        Some("stale_target") if matches!(method, "restore" | "open_synced") => {
+            Problem::NotConnected
+        }
         Some("timeout") => Problem::Timeout,
         Some("not_connected") => Problem::NotConnected,
         _ => Problem::Unavailable,
@@ -167,6 +172,8 @@ enum Rows {
     WindowProfiles(Vec<windows::Profile>),
     Tabs(Vec<Tab>),
     Sessions(Vec<sessions::Session>),
+    #[serde(rename = "tabs")]
+    SyncedTabs(Vec<synced::Tab>),
 }
 
 #[derive(Serialize)]
@@ -268,19 +275,24 @@ fn snapshot(method: &str, selected: Option<&str>) -> Result<Snapshot, Problem> {
             sessions.sort_by_key(|session| std::cmp::Reverse(session.last_modified_s()));
             (Rows::Sessions(sessions), warnings)
         }
+        "synced_tabs" => {
+            let (mut tabs, warnings) = collect(&profiles, deadline, synced::list);
+            tabs.sort_by_key(|tab| std::cmp::Reverse(tab.last_modified_s()));
+            (Rows::SyncedTabs(tabs), warnings)
+        }
         _ => return Err(Problem::Unavailable),
     };
     if warnings.len() == profiles.len() {
         if !warnings.is_empty() && warnings.iter().all(|w| w.code == "timeout") {
             return Err(Problem::Timeout);
         }
-        if method == "recent"
+        if matches!(method, "recent" | "synced_tabs")
             && warnings.iter().any(|w| w.code == "permission_denied")
             && warnings
                 .iter()
                 .all(|w| matches!(w.code, "permission_denied" | "not_connected"))
         {
-            return Err(Problem::PermissionDenied);
+            return Err(Problem::denied(method));
         }
         if warnings.iter().any(|w| w.code != "not_connected") {
             return Err(Problem::Unavailable);
@@ -319,6 +331,11 @@ impl Snapshot {
                         tab.data.title.escape_debug(),
                         tab.data.url.escape_debug()
                     )?;
+                }
+            }
+            Rows::SyncedTabs(tabs) => {
+                for tab in tabs {
+                    writeln!(out, "{tab}")?;
                 }
             }
             Rows::Sessions(sessions) => {

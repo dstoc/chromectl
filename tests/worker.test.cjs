@@ -5,6 +5,8 @@ const {test} = require("node:test");
 const {runInNewContext} = require("node:vm");
 const {binary, origin, send, frames, sandbox} = require("./support/native.cjs");
 
+const consent = require("./support/session-consent.cjs");
+
 const worker = readFileSync(require.resolve("../extension/worker.js"), "utf8");
 const version = execFileSync(binary, ["--version"], {encoding: "utf8"}).trim().split(" ")[1];
 
@@ -12,15 +14,18 @@ function event() {
   const listeners = [];
   return {
     addListener(listener) { listeners.push(listener); },
-    emit(message) { for (const listener of listeners) listener(message); },
+    emit(...args) { for (const listener of listeners) listener(...args); },
   };
 }
 
-function startWorker(tabs = {}, windows = {}, extra = {}) {
+function startWorker(tabs = {}, windows = {}, extra = {}, choices) {
   const timers = new Map();
   const ports = [];
   let nextTimer = 0;
   const runtime = {
+    id: consent.sender.id,
+    getURL(name) { return new URL(name, consent.popup).href; },
+    onMessage: event(),
     onStartup: event(),
     onInstalled: event(),
     getManifest() { return {version_name: version}; },
@@ -38,10 +43,14 @@ function startWorker(tabs = {}, windows = {}, extra = {}) {
     },
   };
   const windowApi = {onFocusChanged: event(), onCreated: event(), onRemoved: event(), ...windows};
+  const chrome = {runtime, tabs: {TAB_ID_NONE: -1, ...tabs}, windows: windowApi, permissions: {onRemoved: event(), contains: () => false}, ...extra};
+  const store = consent.memoryStore(choices);
   runInNewContext(worker, {
-    chrome: {runtime, tabs: {TAB_ID_NONE: -1, ...tabs}, windows: windowApi, permissions: {onRemoved: event()}, ...extra},
+    chrome,
+    importScripts(name) { assert.equal(name, "consent.js"); },
+    installSessionConsent: invalidate => consent.install(chrome, invalidate, store),
     crypto: require("node:crypto").webcrypto,
-    TextEncoder,
+    URL, TextEncoder,
     setTimeout(callback, delay) {
       const id = ++nextTimer;
       timers.set(id, {callback, delay});
@@ -56,7 +65,13 @@ function startWorker(tabs = {}, windows = {}, extra = {}) {
     callback();
     return delay;
   }
-  return {runtime, timers, ports, runNextTimer, windowApi};
+  function setChoice(scope, enabled) {
+    return new Promise(resolve => runtime.onMessage.emit(
+      {type: "session-settings", action: "set", scope, enabled}, consent.sender,
+      response => { assert.ok(response.choices); resolve(response.choices); },
+    ));
+  }
+  return {runtime, timers, ports, runNextTimer, windowApi, setChoice};
 }
 
 function acknowledge(port) {
@@ -576,7 +591,11 @@ function startSessions(rows) {
     state.granted = false;
     permissions.onRemoved.emit({permissions: ["sessions"]});
   }
-  return {state, sessions, port, send, call, revoke, fixture};
+  async function regrant() {
+    state.granted = true;
+    await fixture.setChoice("local", true);
+  }
+  return {state, sessions, port, send, call, revoke, regrant, fixture};
 }
 
 test("recent lists exact top-level local tab and window identities", async () => {
@@ -600,15 +619,15 @@ test("recent lists exact top-level local tab and window identities", async () =>
 });
 
 test("sessions require an active grant and a fresh exact match before restoring", async () => {
-  const {state, call, revoke} = startSessions([sessionTab("1")]);
+  const {state, call, revoke, regrant} = startSessions([sessionTab("1")]);
   revoke();
   assert.equal((await call(2, "recent")).error.code, "permission_denied");
   assert.equal((await call(3, "restore", {key: "1"})).error.code, "permission_denied");
   assert.equal(state.listCalls, 0);
-  state.granted = true;
+  await regrant();
   const [initial] = (await call(4, "recent")).result.sessions;
   revoke();
-  state.granted = true;
+  await regrant();
   assert.equal((await call(5, "restore", {key: initial.key})).error.code, "stale_target");
   const [tab] = (await call(6, "recent")).result.sessions;
   assert.notEqual(initial.key, tab.key);
@@ -643,14 +662,14 @@ test("concurrent restores dispatch the exact Chrome session ID at most once", as
 
 test("revocation and regrant during a list cannot publish old rows or dispatch restore", async () => {
   for (const method of ["recent", "restore"]) {
-    const {state, sessions, call, send, port, revoke} = startSessions([sessionTab("1")]);
+    const {state, sessions, call, send, port, revoke, regrant} = startSessions([sessionTab("1")]);
     const [{key}] = (await call(2, "recent")).result.sessions;
     let resume;
     sessions.getRecentlyClosed = () => new Promise(resolve => { resume = resolve; });
     send(3, method, method === "recent" ? {} : {key});
     await new Promise(resolve => setImmediate(resolve));
     revoke();
-    state.granted = true;
+    await regrant();
     resume([sessionTab("1")]);
     assert.equal((await response(port, 3)).error.code, "permission_denied");
     assert.equal((await call(4, "restore", {key})).error.code, "stale_target");
@@ -659,7 +678,7 @@ test("revocation and regrant during a list cannot publish old rows or dispatch r
 });
 
 test("revocation after restore dispatch preserves Chrome's confirmation and invalidates old keys", async () => {
-  const {state, sessions, call, send, port, revoke} = startSessions([sessionTab("1")]);
+  const {state, sessions, call, send, port, revoke, regrant} = startSessions([sessionTab("1")]);
   const [{key}] = (await call(2, "recent")).result.sessions;
   let confirm;
   sessions.restore = id => {
@@ -673,7 +692,7 @@ test("revocation after restore dispatch preserves Chrome's confirmation and inva
   assert.equal((await call(4, "recent")).error.code, "permission_denied");
   confirm({tab: {id: 7, title: "Private title", url: "https://private.invalid/"}});
   assert.deepEqual((await response(port, 3)).result, {restored: true, kind: "tab"});
-  state.granted = true;
+  await regrant();
   assert.equal((await call(5, "restore", {key})).error.code, "stale_target");
   assert.deepEqual(state.restores, ["1"]);
 });
@@ -745,4 +764,167 @@ test("a disconnected port or expired request cannot initiate a restore after rev
       assert.equal((await response(next, 4)).error.code, "stale_target");
     }
   }
+});
+
+function foreignDevice(tag, url = "https://example.invalid/selected", title = "Twin") {
+  return {deviceName: "Laptop", sessions: [{lastModified: 123, window: {
+    sessionId: tag + ".4", tabs: [{sessionId: tag + ".7", title, url}],
+  }}]};
+}
+
+function startSynced(devices, choices = {local: false, synced: true}) {
+  const state = {devices, granted: true, queries: 0, created: []};
+  const sessions = {
+    getDevices(filter) {
+      assert.deepEqual(structuredClone(filter), {maxResults: 25});
+      state.queries++;
+      return state.devices;
+    },
+  };
+  const tabs = {
+    create(params) {
+      state.created.push(structuredClone(params));
+      return {id: 5};
+    },
+  };
+  const permissions = {
+    onRemoved: event(),
+    contains: () => state.granted,
+    remove: () => { state.granted = false; permissions.onRemoved.emit({permissions: ["sessions"]}); },
+  };
+  const worker = startWorker(tabs, {}, {sessions, permissions}, choices);
+  const [port] = worker.ports;
+  acknowledge(port);
+  let lastId = 1;
+  function send(method, params = {}, activePort = port) {
+    const id = ++lastId;
+    activePort.onMessage.emit({id, protocol_version: 1, method, params, deadline_ms: Date.now() + 2000});
+    return id;
+  }
+  const call = (method, params, activePort = port) => response(activePort, send(method, params, activePort));
+  return {state, sessions, worker, port, call, send};
+}
+
+test("synced rows require independent access and distinguish an empty Chrome list from an API failure", async () => {
+  const off = startSynced([], {local: true, synced: false});
+  assert.equal((await off.call("synced_tabs")).error.code, "permission_denied");
+  assert.equal(off.state.queries, 0);
+  assert.equal((await off.call("open_synced", {key: "unknown"})).error.code, "permission_denied");
+  assert.equal(off.state.queries, 0);
+
+  const on = startSynced([]);
+  assert.deepEqual((await on.call("synced_tabs")).result, {tabs: []});
+  assert.equal(on.state.queries, 1);
+  on.sessions.getDevices = () => { throw Error("secret@example.invalid"); };
+  const error = (await on.call("synced_tabs")).error;
+  assert.equal(error.code, "unavailable");
+  assert.doesNotMatch(error.message, /example/);
+  on.state.granted = false;
+  assert.equal((await on.call("synced_tabs")).error.code, "permission_denied");
+});
+
+test("synced tabs expose only eligible web URLs and open the selected duplicate in the listing profile", async () => {
+  const alpha = foreignDevice("alpha", "https://one.invalid/");
+  const beta = foreignDevice("beta", "http://two.invalid/?q=2#anchor");
+  // Remote IDs need not resemble Chromium session IDs, and tab IDs can repeat in different windows.
+  alpha.sessions[0].window.sessionId = "opaque window / A";
+  beta.sessions[0].window.sessionId = "opaque window / B";
+  alpha.sessions[0].window.tabs[0].sessionId = beta.sessions[0].window.tabs[0].sessionId = "opaque.tab.0";
+  const hidden = ["javascript:alert(1)", "chrome://settings", "file:///home/test", "data:text/plain,sample",
+    "https://user:password@example.invalid/", "https://@example.invalid/", "https:///example.invalid", "https://[bad", "http://a.invalid/ x"];
+  alpha.sessions[0].window.tabs.push(...hidden.map((url, i) => ({sessionId: "alpha." + (20+i), url})));
+  const {state, call} = startSynced([alpha, beta]);
+  const {tabs} = (await call("synced_tabs")).result;
+  assert.equal(tabs.length, 2);
+  const [first, second] = tabs;
+  assert.notEqual(first.key, second.key);
+  const {key, ...display} = second;
+  assert.match(key, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  assert.deepEqual(display, {device_name: "Laptop", title: "Twin", url: "http://two.invalid/?q=2#anchor", last_modified_s: 123});
+  assert.doesNotMatch(JSON.stringify(tabs), /opaque|alpha\.|beta\.|password|chrome:\//);
+  state.devices.reverse();
+  assert.deepEqual((await call("open_synced", {key})).result, {opened: true});
+  assert.deepEqual(state.created, [{url: display.url, active: true}]);
+  assert.equal(state.queries, 2);
+  const other = startSynced([alpha, beta]);
+  await other.call("synced_tabs");
+  assert.equal((await other.call("open_synced", {key})).error.code, "stale_target");
+  assert.deepEqual(other.state.created, []);
+});
+
+test("synced refs go stale on navigation, disappearance, window move, or reconnection", async () => {
+  for (const change of ["navigate", "closed", "move", "unsafe", "reconnect"]) {
+    const device = foreignDevice("alpha");
+    const {state, call, worker, port} = startSynced([device]);
+    const [{key}] = (await call("synced_tabs")).result.tabs;
+    const win = device.sessions[0].window;
+    let activePort = port;
+    if (change === "navigate") win.tabs[0].url += "?changed";
+    if (change === "closed") state.devices = [];
+    if (change === "move") win.sessionId = "alpha.5";
+    if (change === "unsafe") win.tabs[0].url = "file:///tmp/test";
+    if (change === "reconnect") {
+      port.onDisconnect.emit();
+      worker.runNextTimer();
+      activePort = worker.ports.at(-1);
+      acknowledge(activePort);
+    }
+    assert.equal((await call("open_synced", {key}, activePort)).error.code, "stale_target", change);
+    assert.deepEqual(state.created, []);
+  }
+});
+
+test("malformed remote identifiers, ambiguous rows and oversized synced snapshots fail the complete profile", async () => {
+  const device = foreignDevice("alpha");
+  const {call} = startSynced([device]);
+  const win = device.sessions[0].window;
+  const tab = win.tabs[0];
+  for (const id of [undefined, null, "", 17]) {
+    tab.sessionId = id;
+    assert.equal((await call("synced_tabs")).error.code, "unavailable");
+  }
+  tab.sessionId = "alpha.7";
+  win.tabs.push(tab);
+  assert.equal((await call("synced_tabs")).error.code, "unavailable");
+  win.tabs.pop();
+  tab.title = "界".repeat(360_000);
+  assert.equal((await call("synced_tabs")).error.code, "unavailable");
+});
+
+test("revoking the synced choice or timing out a pending revalidation prevents local tab creation", async () => {
+  for (const condition of ["revoke", "timeout"]) {
+    const {state, sessions, call, worker, port, send} = startSynced([foreignDevice("alpha")],
+      {local: true, synced: true});
+    const [{key}] = (await call("synced_tabs")).result.tabs;
+    let finish;
+    sessions.getDevices = () => new Promise(resolve => { finish = resolve; });
+    const id = send("open_synced", {key});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(typeof finish, "function");
+    if (condition === "timeout") worker.runNextTimer();
+    else {
+      await worker.setChoice("synced", false);
+      await worker.setChoice("synced", true);
+    }
+    finish(state.devices);
+    assert.equal((await response(port, id)).error.code, condition === "revoke" ? "permission_denied" : "timeout");
+    assert.deepEqual(state.created, []);
+    if (condition === "revoke") assert.equal((await call("open_synced", {key})).error.code, "stale_target");
+  }
+});
+
+test("an older remote snapshot cannot republish a superseded selection", async () => {
+  const before = [foreignDevice("alpha")];
+  const {sessions, call, send, port, state} = startSynced(before);
+  const [{key}] = (await call("synced_tabs")).result.tabs;
+  let finish;
+  sessions.getDevices = () => new Promise(resolve => { finish = resolve; });
+  const id = send("synced_tabs");
+  await new Promise(resolve => setImmediate(resolve));
+  sessions.getDevices = () => [];
+  assert.deepEqual((await call("synced_tabs")).result, {tabs: []});
+  finish(before);
+  assert.equal((await response(port, id)).error.code, "unavailable");
+  assert.equal((await call("open_synced", {key})).error.code, "stale_target");
+  assert.deepEqual(state.created, []);
 });

@@ -1,40 +1,63 @@
-const sessions = {permissions: ["sessions"]};
-const enable = document.getElementById("enable");
-const decline = document.getElementById("decline");
-const disable = document.getElementById("disable");
-const statusLine = document.getElementById("status");
+const scopes = {
+  local: {
+    title: "Recently closed access",
+    status: document.getElementById("status"),
+    enable: document.getElementById("enable"),
+    decline: document.getElementById("decline"),
+    disable: document.getElementById("disable"),
+  },
+  synced: {
+    title: "Synced tab access",
+    status: document.getElementById("synced-status"),
+    enable: document.getElementById("synced-enable"),
+    decline: document.getElementById("synced-decline"),
+    disable: document.getElementById("synced-disable"),
+  },
+};
 const notice = document.getElementById("notice");
 
+async function settings(action, change = {}) {
+  const response = await chrome.runtime.sendMessage({type: "session-settings", action, ...change});
+  if (response?.error || !response?.choices) throw Error("Settings unavailable.");
+  return response.choices;
+}
+
 async function refresh() {
-  try {
-    const granted = await chrome.permissions.contains(sessions);
-    enable.hidden = decline.hidden = granted;
-    disable.hidden = !granted;
-    statusLine.textContent = `Recently closed access is ${granted ? "on" : "off"} for this profile.`;
-  } catch {
-    enable.hidden = decline.hidden = true;
-    disable.hidden = true;
-    statusLine.textContent = "Could not check access. Reopen this popup to try again.";
+  let choices;
+  try { choices = await settings("read"); } catch {}
+  for (const [scope, ui] of Object.entries(scopes)) {
+    const enabled = choices?.[scope];
+    ui.enable.hidden = ui.decline.hidden = enabled !== false;
+    ui.disable.hidden = enabled !== true;
+    ui.status.textContent = typeof enabled === "boolean"
+      ? `${ui.title} is ${enabled ? "on" : "off"} for this profile.`
+      : "Could not check access. Reopen this popup to try again.";
   }
 }
 
-async function change(grant) {
-  enable.disabled = decline.disabled = disable.disabled = true;
+async function change(scope, enabled) {
+  for (const button of document.querySelectorAll("button")) button.disabled = true;
   notice.textContent = "";
   try {
-    const changed = grant ? await chrome.permissions.request(sessions) : await chrome.permissions.remove(sessions);
-    if (!changed) notice.textContent = grant ? "Chrome did not grant access." : "Chrome did not remove access.";
+    // Keep request() in the click handler's user gesture, even on the first grant.
+    if (enabled && !await chrome.permissions.request({permissions: ["sessions"]})) {
+      notice.textContent = "Chrome did not grant access.";
+    } else {
+      await settings("set", {scope, enabled});
+    }
   } catch {
-    notice.textContent = "Chrome could not change access.";
+    notice.textContent = "Could not change access.";
   }
   await refresh();
-  enable.disabled = decline.disabled = disable.disabled = false;
+  for (const button of document.querySelectorAll("button")) button.disabled = false;
 }
 
-enable.addEventListener("click", () => change(true));
-decline.addEventListener("click", () => {
-  notice.textContent = "No access was requested.";
-  return refresh();
-});
-disable.addEventListener("click", () => change(false));
+for (const [scope, ui] of Object.entries(scopes)) {
+  ui.enable.addEventListener("click", () => change(scope, true));
+  ui.disable.addEventListener("click", () => change(scope, false));
+  ui.decline.addEventListener("click", () => {
+    notice.textContent = "No access was requested.";
+    return refresh();
+  });
+}
 refresh();

@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "permission_denied",
+    "message": "Synced tabs are disabled for this Chrome profile."
+  },
+  "schema_version": 1
+}

@@ -1,0 +1,28 @@
+name: Signed-out synced tab consent
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  chrome:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo build --locked
+      - id: chrome
+        uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2
+        with:
+          chrome-version: 158.0.8127.88
+      - name: Install disposable desktop input tools
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends xdotool xclip python3-pyatspi at-spi2-core
+      - name: Signed-out synced tab consent
+        env:
+          CHROME_FOR_TESTING: ${{ steps.chrome.outputs.chrome-path }}
+        run: dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/live-synced.py target/debug/chromectl "$CHROME_FOR_TESTING"

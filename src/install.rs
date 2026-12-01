@@ -121,6 +121,11 @@ pub fn install() -> Result<(), Box<dyn Error>> {
     install_lock.lock()?;
     write_file(
         &extension,
+        "consent.js",
+        include_bytes!("../extension/consent.js"),
+    )?;
+    write_file(
+        &extension,
         "worker.js",
         include_bytes!("../extension/worker.js"),
     )?;

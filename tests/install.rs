@@ -133,7 +133,12 @@ fn reinstall_refreshes_the_same_payload_and_uses_the_selected_chrome_directory()
     assert!(install.output().unwrap().status.success());
     let extension = data.join("chromectl/extension");
     let original = fs::read(extension.join("manifest.json")).unwrap();
-    for name in ["worker.js", "permissions.html", "permissions.js"] {
+    for name in [
+        "worker.js",
+        "permissions.html",
+        "permissions.js",
+        "consent.js",
+    ] {
         fs::write(extension.join(name), "old file").unwrap();
     }
     assert!(install.output().unwrap().status.success());
@@ -150,7 +155,11 @@ fn reinstall_refreshes_the_same_payload_and_uses_the_selected_chrome_directory()
         fs::read(extension.join("permissions.js")).unwrap(),
         include_bytes!("../extension/permissions.js")
     );
-    assert_eq!(fs::read_dir(&extension).unwrap().count(), 4);
+    assert_eq!(
+        fs::read(extension.join("consent.js")).unwrap(),
+        include_bytes!("../extension/consent.js")
+    );
+    assert_eq!(fs::read_dir(&extension).unwrap().count(), 5);
     assert!(
         profile
             .join(format!("NativeMessagingHosts/{HOST}.json"))

@@ -8,22 +8,30 @@
       :root { color-scheme: light dark; font: 100%/1.45 Inter, system-ui, sans-serif; }
       body { width: 23rem; margin: 1.25rem; }
       h1 { margin: 0; font-size: 1.25rem; }
+      h2 { margin-bottom: 0; font-size: 1.05rem; }
       button { padding: .5rem .75rem; font: inherit; }
-      #status { font-weight: 600; }
+      #status, #synced-status { font-weight: 600; }
       #notice:empty { display: none; }
     </style>
     <script src="permissions.js" defer></script>
   </head>
   <body>
-    <h1>Recently closed tabs and windows</h1>
+    <h1>Session permissions</h1>
+    <p>Choose each feature separately for this profile. Chrome describes their shared permission as
+      <strong>“Read your browsing history on all your signed-in devices.”</strong> The permission includes access to synced sessions.</p>
+    <h2>Recently closed tabs and windows</h2>
     <p>Enable access to list and restore recently closed tabs and windows in this Chrome profile.
       You can list and focus live tabs with access turned off.</p>
-    <p>Chrome describes this permission as <strong>“Read your browsing history on all your signed-in devices.”</strong>
-      The permission includes access to synced sessions. chromectl reads only local sessions when you run a command.</p>
     <p id="status" role="status">Checking access for this profile…</p>
     <button id="enable" type="button" hidden>Enable recently closed tabs and windows</button>
     <button id="decline" type="button" hidden>Keep access off</button>
     <button id="disable" type="button" hidden>Disable recently closed tabs and windows</button>
+    <h2>Synced tabs</h2>
+    <p>Enable synced tabs to list tabs Chrome has already synced from other devices and open a selected tab locally.</p>
+    <p id="synced-status" role="status">Checking access for this profile…</p>
+    <button id="synced-enable" type="button" hidden>Enable synced tabs</button>
+    <button id="synced-decline" type="button" hidden>Keep synced access off</button>
+    <button id="synced-disable" type="button" hidden>Disable synced tabs</button>
     <p id="notice" role="status"></p>
   </body>
 </html>
