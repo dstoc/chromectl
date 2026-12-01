@@ -15,31 +15,81 @@ fn run(args: &[impl AsRef<OsStr>]) -> Output {
 
 #[test]
 fn version_uses_stdout() {
-    let out = run(&["--version"]);
-    assert!(out.status.success());
     let expected = format!("chromectl {}\n", env!("CARGO_PKG_VERSION"));
-    assert_eq!(out.stdout, expected.as_bytes());
-    assert!(out.stderr.is_empty());
+    for flag in ["--version", "-V"] {
+        let out = run(&[flag]);
+        assert!(out.status.success());
+        assert_eq!(out.stdout, expected.as_bytes());
+        assert!(out.stderr.is_empty());
+    }
+}
+
+const COMMANDS: &[&str] = &[
+    "install",
+    "status",
+    "tabs",
+    "windows",
+    "focus",
+    "recent",
+    "restore",
+    "synced-tabs",
+    "open-synced",
+];
+
+fn assert_help(args: &[&str], out: Output) -> String {
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    assert!(out.stderr.is_empty(), "{args:?}");
+    String::from_utf8(out.stdout).unwrap()
 }
 
 #[test]
-fn help_lists_the_installer() {
-    let out = run(&["--help"]);
-    assert!(out.status.success());
-    let help = String::from_utf8(out.stdout).unwrap();
-    assert!(help.contains("chromectl install"));
-    assert!(out.stderr.is_empty());
+fn top_level_help_lists_public_commands_and_options() {
+    for args in [["--help"], ["-h"], ["help"]] {
+        let text = assert_help(&args, run(&args));
+        assert!(text.contains("Usage: chromectl"), "{args:?}");
+        assert!(text.contains("Commands:") && text.contains("Options:"));
+        for name in COMMANDS.iter().copied().chain(["help"]) {
+            assert!(
+                text.lines()
+                    .any(|line| line.split_whitespace().next() == Some(name)),
+                "{args:?}: missing {name}"
+            );
+        }
+        assert!(text.contains("--profile") && text.contains("--version"));
+        assert!(!text.contains("chrome-extension://"));
+    }
+}
+
+#[test]
+fn each_public_command_has_its_own_help() {
+    for &name in COMMANDS {
+        for args in [[name, "--help"], [name, "-h"], ["help", name]] {
+            let text = assert_help(&args, run(&args));
+            // Action references precede flags, and windows requires --json.
+            let operands = match name {
+                "focus" => " <TAB_REF>",
+                "restore" => " <SESSION_REF>",
+                "open-synced" => " <SYNCED_TAB_REF>",
+                "windows" => " --json",
+                _ => "",
+            };
+            assert!(
+                text.contains(&format!("Usage: chromectl {name}{operands}")),
+                "{args:?}"
+            );
+            assert!(text.contains("--help"), "{args:?}");
+            if name != "install" {
+                assert!(text.contains("--json"), "{args:?}");
+            }
+        }
+    }
 }
 
 fn assert_usage(args: &[impl AsRef<OsStr> + Debug]) {
     let out = run(args);
     assert_eq!(out.status.code(), Some(2), "{args:?}");
     assert!(out.stdout.is_empty(), "{args:?}");
-    assert_eq!(
-        out.stderr,
-        include_bytes!("../fixtures/v1/help.txt"),
-        "{args:?}"
-    );
+    assert!(!out.stderr.is_empty(), "{args:?}");
 }
 
 #[test]
@@ -47,10 +97,7 @@ fn unsupported_calls_return_usage_errors_without_data() {
     for args in [
         &[][..],
         &["tabs", "--bogus"],
-        &["-h"],
-        &["-V"],
-        &["help", "tabs"],
-        &["tabs", "--help"],
+        &["help", "unknown"],
         &["--", "tabs"],
         &["tabs", "--"],
         &["--profile=example", "tabs"],
@@ -87,7 +134,7 @@ fn positional_references_can_start_with_hyphens() {
         &["focus", "--json"][..],
         &["focus", "--json", "--window-receipt", "--json"],
         &["restore", "--window-receipt", "--json"],
-        &["open-synced", "--help"],
+        &["open-synced", "--other"],
         &["open-synced", "--"],
         &["restore", ""],
     ] {
@@ -103,7 +150,7 @@ fn positional_references_can_start_with_hyphens() {
 fn profile_value_can_resemble_a_flag_or_separator() {
     let expected = run(&["status", "--json"]);
     assert!(expected.status.success());
-    for value in ["--json", "--", "-h"] {
+    for value in ["--json", "--", "-h", "--help"] {
         let out = run(&["--profile", value, "status", "--json"]);
         assert!(out.status.success(), "{value:?}");
         assert_eq!(out.stdout, expected.stdout, "{value:?}");

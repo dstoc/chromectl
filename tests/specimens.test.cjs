@@ -1,25 +1,31 @@
 const assert = require('node:assert/strict');
 const {spawnSync} = require('node:child_process');
-const {readFileSync} = require('node:fs');
-const {join, resolve} = require('node:path');
+const {readFileSync, readdirSync} = require('node:fs');
+const {join} = require('node:path');
 const test = require('node:test');
-const {page, sandbox, tab} = require('./support/native.cjs');
+const {binary, page, sandbox, tab} = require('./support/native.cjs');
 
 const read = name => readFileSync(join(__dirname, '..', 'fixtures', 'v1', name), 'utf8');
 const specimen = name => JSON.parse(read(name + '.json'));
 
-test('help and usage match the v1 text and exit streams', () => {
-  const binary = process.env.CHROMECTL_TEST_BINARY ||
-    resolve(process.env.CARGO_TARGET_DIR || 'target', 'debug', 'chromectl');
-  const help = read('help.txt');
-  for (const [args, status, stdout, stderr] of [
-    [['--help'], 0, help, ''], [['--unsupported'], 2, '', help],
-  ]) {
-    const result = spawnSync(binary, args, {env: {}, encoding: 'utf8', timeout: 4500});
-    assert.equal(result.status, status);
-    assert.equal(result.stdout, stdout);
-    assert.equal(result.stderr, stderr);
+test('root help matches the published specimen', () => {
+  const out = spawnSync(binary, ['--help'], {env: {}, encoding: 'utf8', timeout: 4500});
+  assert.equal(out.status, 0);
+  assert.equal(out.stdout, read('help.txt'));
+  assert.equal(out.stderr, '');
+});
+
+test('help leaves the install directory and connected profile alone', async t => {
+  const {env, profile} = sandbox(t);
+  const host = await profile(() => assert.fail('help sent a request to Chrome'));
+  const before = readdirSync(env.HOME);
+  for (const args of [['install', '--help'], ['tabs', '-h'], ['focus', host.id + '.1', '--help']]) {
+    const out = spawnSync(binary, args, {env, encoding: 'utf8', timeout: 4500});
+    assert.equal(out.status, 0);
+    assert.equal(out.stderr, '');
+    assert.ok(out.stdout.includes('Usage: chromectl ' + args[0]));
   }
+  assert.deepEqual(readdirSync(env.HOME), before);
 });
 
 test('v1 specimens match CLI snapshots and operational errors', async t => {

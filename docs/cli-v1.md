@@ -1,5 +1,7 @@
 # CLI contract, schema version 1
 
+Run `chromectl --help`, `chromectl -h`, or `chromectl help` to list commands. For one command, use `chromectl help focus` or `chromectl focus --help`. Help prints to stdout and exits 0.
+
 Run `chromectl status --json` to discover live profile connections. An empty `profiles` array with exit 0 means that no profiles are connected. Each profile has a `profile_id` and a nullable `profile_label`. The ID identifies the current connection. It changes on reconnect. The extension does not persist a profile identifier or read Chrome's profile directories.
 
 Run `chromectl status` for human-readable upgrade diagnostics, or `chromectl --profile PROFILE_ID status` for one profile. A host that reports its version has already checked that the connected extension reports the same package version. When the running version is older than the CLI, status writes both versions and the profile ID to stderr. Run `chromectl install`, then choose **Reload** on the chromectl extension in each participating Chrome profile. A connection whose version cannot be verified gets a version-unavailable note. JSON commands keep their existing results, warnings and exit codes.
