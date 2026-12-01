@@ -23,7 +23,10 @@ The host registration allows only `chrome-extension://fbebcdbjhhaapckapokefcblie
 chromectl status --json
 chromectl tabs --json
 chromectl --profile PROFILE_ID tabs --json
+chromectl focus TAB_REF
 ```
+
+For `focus`, pass the complete `tab_ref` from a live listing. The command reports tab activation and Chrome's response to the window-focus request separately.
 
 Use the profile ID printed by `status`. Each profile connection gets a new ID when Chrome reconnects. The native host listens on a per-connection Unix socket in `$XDG_RUNTIME_DIR/chromectl`. Both directories must be owned by the user with mode `0700`. The host restricts its socket to mode `0600` and exits when Chrome disconnects.
 

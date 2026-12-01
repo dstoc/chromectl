@@ -13,7 +13,7 @@ function event() {
   };
 }
 
-function startWorker(tabs = {}) {
+function startWorker(tabs = {}, windows = {}) {
   const timers = new Map();
   const ports = [];
   let nextTimer = 0;
@@ -35,7 +35,7 @@ function startWorker(tabs = {}) {
     },
   };
   runInNewContext(worker, {
-    chrome: {runtime, tabs: {TAB_ID_NONE: -1, ...tabs}},
+    chrome: {runtime, tabs: {TAB_ID_NONE: -1, ...tabs}, windows},
     crypto: require("node:crypto").webcrypto,
     TextEncoder,
     setTimeout(callback, delay) {
@@ -197,4 +197,105 @@ test("slow queries time out and oversize rows return a bounded error", async () 
   const reply = await response(huge, 2);
   assert.equal(reply.error.code, "unavailable");
   assert.ok(JSON.stringify(reply).length < 256);
+});
+
+function focus(port, id, params = {tab_id: 55}, deadline = Date.now() + 2000) {
+  port.onMessage.emit({protocol_version: 1, id, method: "focus", params, deadline_ms: deadline});
+}
+
+test("focus targets the exact live tab and uses its current window", async () => {
+  const calls = [];
+  const {ports: [port], timers} = startWorker({
+    update(id, options) {
+      calls.push(["tab", id, structuredClone(options)]);
+      return {id, active: true, windowId: 82};
+    },
+  }, {
+    update(id, options) {
+      calls.push(["window", id, structuredClone(options)]);
+      return {id, focused: false};
+    },
+  });
+  acknowledge(port);
+  focus(port, 2);
+  assert.deepEqual((await response(port, 2)).result, {tab_activated: true, window_focus_requested: true});
+  assert.deepEqual(calls, [["tab", 55, {active: true}], ["window", 82, {focused: true}]]);
+  assert.equal(timers.size, 0);
+});
+
+test("closed, invalid and unconfirmed tabs never trigger a window request", async () => {
+  let windowCalls = 0;
+  let updates = 0;
+  const outcomes = [
+    new Error("No tab with id: 55."), undefined,
+    new Error("Chrome rejected an operation at https://sensitive.invalid/"),
+    {id: 56, active: true, windowId: 3}, {id: 55, active: false, windowId: 3},
+  ];
+  const {ports: [port]} = startWorker({
+    update() {
+      const outcome = outcomes[updates++];
+      if (outcome instanceof Error) throw outcome;
+      return outcome;
+    },
+  }, {update() { windowCalls++; }});
+  acknowledge(port);
+  for (const [index, expected] of ["stale_target", "stale_target", "unavailable", "unavailable", "unavailable"].entries()) {
+    const id = index + 2;
+    focus(port, id);
+    const reply = await response(port, id);
+    assert.equal(reply.error.code, expected);
+    assert.doesNotMatch(JSON.stringify(reply), /sensitive/);
+  }
+  focus(port, 10, {tab_id: 0});
+  focus(port, 11, {tab_id: 55, window_id: 3});
+  focus(port, 12, {tab_id: 55}, 1);
+  assert.equal((await response(port, 10)).error.code, "unavailable");
+  assert.equal((await response(port, 11)).error.code, "unavailable");
+  assert.equal((await response(port, 12)).error.code, "timeout");
+  assert.equal(updates, 5);
+  assert.equal(windowCalls, 0);
+});
+
+test("a denied window request preserves successful tab activation", async () => {
+  const {ports: [port]} = startWorker({
+    update: id => ({id, active: true, windowId: 4}),
+  }, {update() { throw new Error("denied"); }});
+  acknowledge(port);
+  focus(port, 2);
+  assert.deepEqual((await response(port, 2)).result, {tab_activated: true, window_focus_requested: false});
+});
+
+test("a stalled window request returns confirmed activation before the host deadline", async () => {
+  let windowCalls = 0;
+  const fixture = startWorker({
+    update: id => ({id, active: true, windowId: 4}),
+  }, {update() { windowCalls++; return new Promise(() => {}); }});
+  const [port] = fixture.ports;
+  acknowledge(port);
+  focus(port, 2, {tab_id: 55}, Date.now() + 2000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(windowCalls, 1);
+  const timeout = fixture.runNextTimer();
+  assert.ok(timeout > 0 && timeout <= 1950);
+  assert.deepEqual((await response(port, 2)).result, {tab_activated: true, window_focus_requested: false});
+});
+
+test("late activation cannot focus a window after disconnect or timeout", async () => {
+  for (const reason of ["disconnect", "timeout"]) {
+    let finishUpdate;
+    let windowCalls = 0;
+    const fixture = startWorker({
+      update: () => new Promise(resolve => { finishUpdate = resolve; }),
+    }, {update() { windowCalls++; }});
+    const [port] = fixture.ports;
+    acknowledge(port);
+    focus(port, 2);
+    if (reason === "disconnect") port.onDisconnect.emit();
+    else fixture.runNextTimer();
+    finishUpdate({id: 55, active: true, windowId: 13});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(windowCalls, 0);
+    if (reason === "timeout") assert.equal((await response(port, 2)).error.code, "timeout");
+    else assert.equal(port.messages.length, 1);
+  }
 });

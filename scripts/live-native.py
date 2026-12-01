@@ -139,9 +139,14 @@ def run(browser_path, binary, root):
         host_a = host_after_handshake(browser_a, handles)
         print("Chrome launched the installed host and kept the connection open.")
 
+        # Ask Chrome's existing disposable instance to open a second tab.
+        # The command targets only its own user-data directory.
+        alpha_env = dict(env, CHROME_USER_DATA_DIR=str(root / "alpha"))
+        subprocess.run(browser_command("alpha", "Synthetic Second"), env=alpha_env, cwd=root,
+                       check=True, timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         browser_b = processes.enter_context(start_browser("beta", "Synthetic Beta"))
         host_b = host_after_handshake(browser_b, handles)
-        tabs = find_tabs("Synthetic Alpha", "Synthetic Beta")
+        tabs = find_tabs("Synthetic Alpha", "Synthetic Second", "Synthetic Beta")
         alpha, beta = tabs["Synthetic Alpha"], tabs["Synthetic Beta"]
         assert alpha["profile_id"] != beta["profile_id"]
         status = snapshot(installed, env, ["status", "--json"])
@@ -152,6 +157,18 @@ def run(browser_path, binary, root):
             assert row["tab_ref"] in {t["tab_ref"] for t in selected["tabs"]}
         print("Both disposable profiles returned their own tabs.")
 
+        second = tabs["Synthetic Second"]
+        assert alpha["window_id"] == second["window_id"]
+        assert not alpha["active"] and second["active"]
+        focus = snapshot(installed, env, ["focus", alpha["tab_ref"], "--json"])
+        assert focus["tab_activated"] is True and focus["window_focus_requested"] is True
+        assert focus["warnings"] == []
+        focused = find_tabs("Synthetic Alpha", "Synthetic Second", "Synthetic Beta")
+        assert focused["Synthetic Alpha"]["tab_ref"] == alpha["tab_ref"]
+        assert focused["Synthetic Alpha"]["active"] and not focused["Synthetic Second"]["active"]
+        assert focused["Synthetic Beta"]["tab_ref"] == beta["tab_ref"] and focused["Synthetic Beta"]["active"]
+        print("Chrome activated the selected tab and acknowledged the window-focus request.")
+
         signal.pidfd_send_signal(host_a, signal.SIGTERM)
         if not exited(host_a, 5000):
             raise AssertionError("The first host did not exit")
@@ -160,6 +177,15 @@ def run(browser_path, binary, root):
         assert after["Synthetic Alpha"]["tab_ref"] != alpha["tab_ref"]
         assert after["Synthetic Beta"]["tab_ref"] == beta["tab_ref"]
         print("The worker reconnected with a fresh tab reference.")
+        # The same tabs are alive. The old reference must not activate one.
+        alternate = find_tabs("Synthetic Second")["Synthetic Second"]["tab_ref"]
+        assert snapshot(installed, env, ["focus", alternate])["tab_activated"] is True
+        stale = snapshot(installed, env, ["focus", alpha["tab_ref"], "--json"], expected=1)
+        assert stale["error"]["code"] == "stale_target"
+        unchanged = find_tabs("Synthetic Alpha", "Synthetic Second", "Synthetic Beta")
+        assert not unchanged["Synthetic Alpha"]["active"] and unchanged["Synthetic Second"]["active"]
+        assert unchanged["Synthetic Beta"]["active"]
+        print("The expired reference returned stale_target and preserved both active tabs.")
 
         browser_a.terminate()
         browser_a.wait(timeout=10)

@@ -1,8 +1,10 @@
 Usage: chromectl install
        chromectl [--profile PROFILE_ID] status [--json]
        chromectl [--profile PROFILE_ID] tabs [--json]
+       chromectl focus TAB_REF [--json]
        chromectl --help | --version
 
   install    Install the companion extension and register the native host for this user.
   status     List connected Chrome profiles.
   tabs       List live tabs in the connected profiles.
+  focus      Activate the selected tab and request focus for its window.

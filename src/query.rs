@@ -49,14 +49,14 @@ struct Page {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Problem {
+pub(crate) enum Problem {
     NotConnected,
     Timeout,
     Unavailable,
 }
 
 impl Problem {
-    fn detail(self) -> (&'static str, &'static str) {
+    pub(crate) fn detail(self) -> (&'static str, &'static str) {
         match self {
             Self::NotConnected => ("not_connected", "No matching Chrome profile is connected."),
             Self::Timeout => (

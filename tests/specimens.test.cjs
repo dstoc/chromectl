@@ -65,3 +65,24 @@ test('v1 specimens match CLI snapshots and operational errors', async t => {
   mode = 'unavailable';
   assert.deepEqual(await cli(['--profile', second.id, 'tabs', '--json'], 1), specimen('unavailable'));
 });
+
+test('v1 focus specimens distinguish the Chrome outcomes and a disconnected target', async t => {
+  const {cli, profile} = sandbox(t);
+  let canFocusWindow = true;
+  const host = await profile((req, reply) => {
+    if (req.method === 'tabs') return reply(page([tab('Reference')]));
+    assert.equal(req.method, 'focus');
+    reply({result: {tab_activated: true, window_focus_requested: canFocusWindow}});
+  });
+  const {tabs: [target]} = await cli(['tabs', '--json']);
+  assert.deepEqual(await cli(['focus', target.tab_ref]), specimen('focus'));
+  canFocusWindow = false;
+  const partial = await cli(['focus', target.tab_ref, '--json']);
+  const expected = specimen('focus-partial');
+  const example = specimen('tabs').tabs.find(row => row.title === target.title);
+  assert.equal(expected.warnings[0].profile_id, example.profile_id);
+  expected.warnings[0].profile_id = target.profile_id;
+  assert.deepEqual(partial, expected);
+  await host.close();
+  assert.deepEqual(await cli(['focus', target.tab_ref], 1), specimen('stale_target'));
+});
