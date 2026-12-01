@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/dstoc/chromectl/compare/v0.1.2...v0.1.3) (2026-12-01)
+
+
+### Features
+
+* report optional Chrome window dimensions ([#12](https://github.com/dstoc/chromectl/issues/12)) ([4b2e1a4](https://github.com/dstoc/chromectl/commit/4b2e1a4bd58b178228de2e4e289d98fa74a88c5f))
+
 ## [0.1.2](https://github.com/dstoc/chromectl/compare/v0.1.1...v0.1.2) (2026-12-01)
 
 
