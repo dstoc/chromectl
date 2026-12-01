@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.4](https://github.com/dstoc/chromectl/compare/v0.1.3...v0.1.4) (2026-12-01)
+
+
+### Features
+
+* diagnose stale Chrome connections in status ([#14](https://github.com/dstoc/chromectl/issues/14)) ([bac04d8](https://github.com/dstoc/chromectl/commit/bac04d81d5415b7ed65a152ef51be4b1f72d3394))
+
 ## [0.1.3](https://github.com/dstoc/chromectl/compare/v0.1.2...v0.1.3) (2026-12-01)
 
 
