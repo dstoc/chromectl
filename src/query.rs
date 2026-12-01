@@ -1,4 +1,4 @@
-use crate::{sessions, transport};
+use crate::{sessions, transport, windows};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -163,6 +163,8 @@ fn read_tabs(profile: &str, deadline: Instant) -> Result<Vec<Tab>, Problem> {
 #[serde(rename_all = "snake_case")]
 enum Rows {
     Profiles(Vec<Profile>),
+    #[serde(rename = "profiles")]
+    WindowProfiles(Vec<windows::Profile>),
     Tabs(Vec<Tab>),
     Sessions(Vec<sessions::Session>),
 }
@@ -256,6 +258,10 @@ fn snapshot(method: &str, selected: Option<&str>) -> Result<Snapshot, Problem> {
             let (profiles, warnings) = collect(&profiles, deadline, read_status);
             (Rows::Profiles(profiles), warnings)
         }
+        "windows" => {
+            let (profiles, warnings) = collect(&profiles, deadline, windows::read);
+            (Rows::WindowProfiles(profiles), warnings)
+        }
         "recent" => {
             let (mut sessions, warnings) = collect(&profiles, deadline, sessions::recent);
             // Preserve profile order and Chrome's list order when timestamps tie.
@@ -303,6 +309,7 @@ impl Snapshot {
         }
         let mut out = io::stdout().lock();
         match &self.rows {
+            Rows::WindowProfiles(_) => return write_json(self),
             Rows::Tabs(tabs) => {
                 for tab in tabs {
                     writeln!(

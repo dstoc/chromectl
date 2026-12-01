@@ -4,13 +4,16 @@ mod native;
 mod query;
 mod sessions;
 mod transport;
+mod windows;
 
 use std::{env, ffi::OsString, process::ExitCode};
 
 const HELP: &str = "Usage: chromectl install
        chromectl [--profile PROFILE_ID] status [--json]
        chromectl [--profile PROFILE_ID] tabs [--json]
+       chromectl windows --json
        chromectl focus TAB_REF [--json]
+       chromectl focus TAB_REF --window-receipt --json
        chromectl [--profile PROFILE_ID] recent [--json]
        chromectl restore SESSION_REF [--json]
        chromectl --help | --version
@@ -18,6 +21,7 @@ const HELP: &str = "Usage: chromectl install
   install    Install the companion extension and register the native host for this user.
   status     List connected Chrome profiles.
   tabs       List live tabs in the connected profiles.
+  windows    Observe normal Chrome windows and their focus state.
   focus      Activate the selected tab and request focus for its window.
   recent     List recently closed tabs and windows from opted-in profiles.
   restore    Reopen the selected tab or whole window in its original profile.";
@@ -31,14 +35,19 @@ fn run(args: &[OsString]) -> ExitCode {
     if let [command, reference, flags @ ..] = args
         && matches!(command.to_str(), Some("focus" | "restore"))
     {
-        if (command == "restore" && reference == "--json")
-            || (!flags.is_empty() && !matches!(flags, [flag] if flag == "--json"))
+        let window_receipt = command == "focus"
+            && matches!(flags, [opt, flag] if opt == "--window-receipt" && flag == "--json");
+        if (command == "focus" && reference == "--window-receipt")
+            || (command == "restore" && reference == "--json")
+            || (!flags.is_empty()
+                && !window_receipt
+                && !matches!(flags, [flag] if flag == "--json"))
         {
             return usage();
         }
         return match reference.to_str() {
             Some(reference) if command == "restore" => sessions::restore(reference),
-            Some(reference) => focus::run(reference),
+            Some(reference) => focus::run(reference, window_receipt),
             None => usage(),
         };
     }
@@ -56,6 +65,9 @@ fn run(args: &[OsString]) -> ExitCode {
     };
     if let Some(method @ ("tabs" | "status" | "recent")) = command {
         return query::run(method, profile, json);
+    }
+    if command == Some("windows") && json && profile.is_none() {
+        return query::run("windows", None, true);
     }
     if profile.is_some() || json {
         return usage();

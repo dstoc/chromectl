@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "profiles": [
+    {
+      "profile_id": "8b3ecc7fc3854aa517cfdee20e7376ce",
+      "focus_epoch": "ed39a839-6904-4100-a383-2856f65508d9",
+      "windows": [
+        {
+          "window_id": 7,
+          "window_ref": "w1.8b3ecc7fc3854aa517cfdee20e7376ce.77dbc1be-e398-431a-a885-a2964c815ac8",
+          "focused": false
+        }
+      ]
+    },
+    {
+      "profile_id": "c8f1d379bc0000e708a71d8b936bf876",
+      "focus_epoch": "30dd7ec3-4d41-474e-9f95-c17a10bb7a33",
+      "windows": [
+        {
+          "window_id": 7,
+          "window_ref": "w1.c8f1d379bc0000e708a71d8b936bf876.77dbc1be-e398-431a-a885-a2964c815ac8",
+          "focused": true
+        },
+        {
+          "window_id": 9,
+          "window_ref": "w1.c8f1d379bc0000e708a71d8b936bf876.ef009125-8417-42c1-a7d9-92606231414d",
+          "focused": false
+        }
+      ]
+    }
+  ],
+  "warnings": []
+}

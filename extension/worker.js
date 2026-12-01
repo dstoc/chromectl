@@ -14,6 +14,7 @@ const PAGE_BYTES = 1024 * 1024 - 256;
 
 let currentPort;
 let currentSessions;
+let currentWindows;
 let retryTimer;
 let retryDelay = INITIAL_RETRY_MS;
 
@@ -124,7 +125,110 @@ class TabReader {
   }
 }
 
-async function focusTab(port, params, deadline) {
+// Each row contains an int32, a UUID and a boolean. Even 8192 rows fit one native frame.
+const MAX_WINDOWS = 8192;
+const NORMAL_WINDOWS = {populate: false, windowTypes: ["normal"]};
+
+class WindowObserver {
+  keys = new Map();
+  focusEpoch = crypto.randomUUID();
+  topology = {};
+  lastFocus;
+  pending = 0;
+  sequence = 0;
+  lastRead = 0;
+
+  focusChanged() {
+    // Rotate even on repeated IDs and WINDOW_ID_NONE. A→B→A is a new interval.
+    this.focusEpoch = crypto.randomUUID();
+    this.lastFocus = undefined;
+  }
+
+  lifetimeChanged(id) {
+    this.keys.delete(id);
+    this.topology = {};
+    this.focusChanged();
+  }
+
+  async query(call) {
+    if (this.pending >= MAX_SNAPSHOTS) throw new RequestError("unavailable", "Too many window queries.");
+    this.pending++;
+    try {
+      return await call();
+    } finally {
+      // A browser call still occupies a slot if the caller has already timed out.
+      this.pending--;
+    }
+  }
+
+  async read(params, deadline) {
+    if (!params || Array.isArray(params) || typeof params !== "object" || Object.keys(params).length ||
+        !Number.isSafeInteger(deadline)) throw new RequestError("unavailable", "Invalid window query.");
+    const remaining = deadline - Date.now();
+    const timeout = new RequestError("timeout", "Window query timed out.");
+    if (remaining <= 0) throw timeout;
+    const epoch = this.focusEpoch;
+    const sequence = ++this.sequence;
+    let timer;
+    try {
+      const expires = new Promise((_, reject) => { timer = setTimeout(() => reject(timeout), remaining); });
+      const raw = await Promise.race([this.query(() => chrome.windows.getAll(NORMAL_WINDOWS)), expires]);
+      if (currentWindows !== this || this.focusEpoch !== epoch || sequence < this.lastRead) {
+        throw new RequestError("unavailable", "Windows changed during observation.");
+      }
+      if (!Array.isArray(raw) || raw.length > MAX_WINDOWS) {
+        throw new RequestError("unavailable", "Invalid window list.");
+      }
+      const keys = new Map();
+      const windows = [];
+      const focusedIds = [];
+      for (const window of raw) {
+        if (window?.type !== "normal" || !validId(window.id) || keys.has(window.id) ||
+            typeof window.focused !== "boolean") throw new RequestError("unavailable", "Invalid normal window.");
+        const key = this.keys.get(window.id) ?? crypto.randomUUID();
+        keys.set(window.id, key);
+        windows.push({window_id: window.id, key, focused: window.focused});
+        if (window.focused) focusedIds.push(window.id);
+      }
+      if (Date.now() >= deadline) throw timeout;
+      const focus = focusedIds.sort((a, b) => a - b).join(",");
+      // A query can see a change before its Chrome event arrives.
+      if (this.lastFocus !== undefined) {
+        const membershipChanged = keys.size !== this.keys.size || [...keys.keys()].some(id => !this.keys.has(id));
+        if (membershipChanged) this.topology = {};
+        if (membershipChanged || this.lastFocus !== focus) this.focusChanged();
+      }
+      this.lastFocus = focus;
+      this.keys = keys;
+      this.lastRead = sequence;
+      return {focus_epoch: this.focusEpoch, windows};
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async actionKey(id, topology, expires) {
+    if (this.topology !== topology) return null;
+    const known = this.keys.get(id);
+    if (known) return known;
+    const lastRead = this.lastRead;
+    // The activated tab can belong to a popup or to a window never sampled by this client.
+    try {
+      const window = await Promise.race([this.query(() => chrome.windows.get(id, NORMAL_WINDOWS)), expires]);
+      if (window?.type !== "normal" || window.id !== id || currentWindows !== this ||
+          this.topology !== topology || this.keys.size >= MAX_WINDOWS) return null;
+      // A later full sample already established whether this exact window exists.
+      if (this.lastRead !== lastRead) return this.keys.get(id) ?? null;
+      const key = this.keys.get(id) ?? crypto.randomUUID();
+      this.keys.set(id, key);
+      return key;
+    } catch {
+      return null;
+    }
+  }
+}
+
+async function focusTab(port, params, deadline, observer) {
   const tabId = params?.tab_id;
   if (!validId(tabId) || Object.keys(params).length !== 1 || !Number.isSafeInteger(deadline)) {
     throw new RequestError("unavailable", "Invalid focus request.");
@@ -137,6 +241,7 @@ async function focusTab(port, params, deadline) {
   const expires = new Promise((_, reject) => {
     timer = setTimeout(() => reject(timeout), remaining);
   });
+  const topology = observer?.topology;
   try {
     let tab;
     try {
@@ -153,7 +258,9 @@ async function focusTab(port, params, deadline) {
       throw new RequestError("unavailable", "Chrome did not confirm tab activation.");
     }
     const result = {tab_activated: true, window_focus_requested: false};
+    if (observer) result.window_key = null;
     if (currentPort !== port || !validId(tab.windowId) || Date.now() >= actionDeadline) return result;
+    const key = observer?.actionKey(tab.windowId, topology, expires);
     try {
       const window = await Promise.race([
         chrome.windows.update(tab.windowId, {focused: true}),
@@ -163,6 +270,12 @@ async function focusTab(port, params, deadline) {
       result.window_focus_requested = window?.id === tab.windowId;
     } catch {
       // Preserve the completed tab activation on a denied or timed out window request.
+    }
+    if (observer) {
+      const candidate = await key;
+      if (observer.topology === topology && observer.keys.get(tab.windowId) === candidate) {
+        result.window_key = candidate;
+      }
     }
     return result;
   } finally {
@@ -359,8 +472,16 @@ async function respond(port, tabReader, message) {
   const reply = {protocol_version: PROTOCOL_VERSION, id: message.id};
   try {
     const cursor = message.params?.cursor;
-    if (message.method === "focus") {
-      reply.result = await focusTab(port, message.params, message.deadline_ms);
+    if (message.method === "focus" || message.method === "focus_window") {
+      const observer = message.method === "focus_window" ? currentWindows : undefined;
+      reply.result = await focusTab(port, message.params, message.deadline_ms, observer);
+    } else if (message.method === "windows") {
+      const observer = currentWindows;
+      const result = await observer.read(message.params, message.deadline_ms);
+      if (result.focus_epoch !== observer.focusEpoch) {
+        throw new RequestError("unavailable", "Windows changed during observation.");
+      }
+      reply.result = result;
     } else if (message.method === "recent" || message.method === "restore") {
       const sessions = currentSessions;
       const epoch = sessions.epoch;
@@ -401,6 +522,7 @@ function connect() {
   }
   currentPort = port;
   currentSessions = new LocalSessions();
+  currentWindows = new WindowObserver();
   let ready = false;
   const tabReader = new TabReader();
 
@@ -409,6 +531,7 @@ function connect() {
     currentPort = undefined;
     currentSessions.revoke();
     currentSessions = undefined;
+    currentWindows = undefined;
     tabReader.close();
     clearTimeout(handshakeTimer);
     scheduleRetry();
@@ -458,6 +581,9 @@ function connect() {
 
 chrome.runtime.onStartup.addListener(connect);
 chrome.runtime.onInstalled.addListener(connect);
+chrome.windows.onCreated.addListener(window => currentWindows?.lifetimeChanged(window.id));
+chrome.windows.onRemoved.addListener(id => currentWindows?.lifetimeChanged(id));
+chrome.windows.onFocusChanged.addListener(() => currentWindows?.focusChanged());
 chrome.permissions.onRemoved.addListener(change => {
   if (change.permissions?.includes("sessions")) currentSessions?.revoke();
 });

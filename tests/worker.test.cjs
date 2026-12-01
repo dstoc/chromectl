@@ -37,8 +37,9 @@ function startWorker(tabs = {}, windows = {}, extra = {}) {
       return port;
     },
   };
+  const windowApi = {onFocusChanged: event(), onCreated: event(), onRemoved: event(), ...windows};
   runInNewContext(worker, {
-    chrome: {runtime, tabs: {TAB_ID_NONE: -1, ...tabs}, windows, permissions: {onRemoved: event()}, ...extra},
+    chrome: {runtime, tabs: {TAB_ID_NONE: -1, ...tabs}, windows: windowApi, permissions: {onRemoved: event()}, ...extra},
     crypto: require("node:crypto").webcrypto,
     TextEncoder,
     setTimeout(callback, delay) {
@@ -55,7 +56,7 @@ function startWorker(tabs = {}, windows = {}, extra = {}) {
     callback();
     return delay;
   }
-  return {runtime, timers, ports, runNextTimer};
+  return {runtime, timers, ports, runNextTimer, windowApi};
 }
 
 function acknowledge(port) {
@@ -227,6 +228,214 @@ test("slow queries time out and oversize rows return a bounded error", async () 
 function focus(port, id, params = {tab_id: 55}, deadline = Date.now() + 2000) {
   port.onMessage.emit({protocol_version: 1, id, method: "focus", params, deadline_ms: deadline});
 }
+
+function windowRequest(port, id, method = "windows", params = {}, deadline = Date.now() + 2000) {
+  port.onMessage.emit({id, protocol_version: 1, method, params, deadline_ms: deadline});
+}
+
+function normalWindow(id, focused) {
+  return {id, type: "normal", focused};
+}
+
+test("window samples request only normal unpopulated windows and distinguish focus intervals", async () => {
+  let calls = 0;
+  const first = normalWindow(14, true);
+  Object.defineProperty(first, "tabs", {get() { throw new Error("read browsing data"); }});
+  const rows = [first, normalWindow(20, false)];
+  const {ports: [port], windowApi} = startWorker({}, {
+    getAll(options) {
+      calls++;
+      assert.deepEqual(structuredClone(options), {populate: false, windowTypes: ["normal"]});
+      return rows;
+    },
+  });
+  acknowledge(port);
+  assert.equal(calls, 0);
+  windowRequest(port, 2);
+  const initial = (await response(port, 2)).result;
+  assert.deepEqual(Object.keys(initial).sort(), ["focus_epoch", "windows"]);
+  assert.deepEqual(initial.windows.map(row => [Object.keys(row).sort(), row.window_id, row.focused]), [
+    [["focused", "key", "window_id"], 14, true], [["focused", "key", "window_id"], 20, false],
+  ]);
+  assert.notEqual(initial.windows[0].key, initial.windows[1].key);
+  windowRequest(port, 3);
+  assert.deepEqual((await response(port, 3)).result, initial);
+  windowApi.onFocusChanged.emit(-1);
+  windowApi.onFocusChanged.emit(20);
+  windowApi.onFocusChanged.emit(14);
+  assert.equal(calls, 2);
+  windowRequest(port, 4);
+  const back = (await response(port, 4)).result;
+  assert.notEqual(back.focus_epoch, initial.focus_epoch);
+  assert.deepEqual(back.windows, initial.windows);
+  windowApi.onFocusChanged.emit(-1);
+  windowRequest(port, 5);
+  assert.notEqual((await response(port, 5)).result.focus_epoch, back.focus_epoch);
+});
+
+test("window identity ends on removal, reused IDs and connection replacement", async () => {
+  const {ports, windowApi, runNextTimer} = startWorker({}, {getAll: () => [normalWindow(14, true)]});
+  const [port] = ports;
+  acknowledge(port);
+  windowRequest(port, 2);
+  const initial = (await response(port, 2)).result;
+  windowApi.onRemoved.emit(14);
+  windowApi.onCreated.emit(normalWindow(14, true));
+  windowRequest(port, 3);
+  const replacement = (await response(port, 3)).result;
+  assert.notEqual(replacement.windows[0].key, initial.windows[0].key);
+  assert.notEqual(replacement.focus_epoch, initial.focus_epoch);
+  port.onDisconnect.emit();
+  runNextTimer();
+  acknowledge(ports[1]);
+  windowRequest(ports[1], 2);
+  const reconnected = (await response(ports[1], 2)).result;
+  assert.notEqual(reconnected.windows[0].key, replacement.windows[0].key);
+  assert.notEqual(reconnected.focus_epoch, replacement.focus_epoch);
+});
+
+test("racing window observations cannot publish across an event or roll back a newer sample", async () => {
+  const pending = [];
+  const {ports: [port], windowApi, runNextTimer} = startWorker({}, {
+    getAll: () => new Promise(resolve => pending.push(resolve)),
+  });
+  acknowledge(port);
+  windowRequest(port, 2);
+  windowApi.onFocusChanged.emit(-1);
+  pending.shift()([normalWindow(14, true)]);
+  assert.equal((await response(port, 2)).error.code, "unavailable");
+  windowRequest(port, 3);
+  windowRequest(port, 4);
+  pending.pop()([]);
+  assert.deepEqual((await response(port, 4)).result.windows, []);
+  pending.pop()([normalWindow(14, true)]);
+  assert.equal((await response(port, 3)).error.code, "unavailable");
+  windowRequest(port, 5);
+  runNextTimer();
+  assert.equal((await response(port, 5)).error.code, "timeout");
+  pending.pop()([normalWindow(20, false)]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(port.messages.filter(message => message.id === 5).length, 1);
+});
+
+test("invalid or oversized window samples return bounded errors and stuck reads use bounded slots", async () => {
+  let raw;
+  let calls = 0;
+  const {ports: [port], runNextTimer} = startWorker({}, {getAll() { calls++; return raw; }});
+  acknowledge(port);
+  const invalid = [
+    [normalWindow(0, false)], [normalWindow(2, true), normalWindow(2, false)],
+    [{id: 2, type: "popup", focused: true}], [normalWindow(2, "private.invalid")], Array(8193),
+  ];
+  for (const [index, rows] of invalid.entries()) {
+    raw = rows;
+    windowRequest(port, 2 + index);
+    const failure = await response(port, 2 + index);
+    assert.equal(failure.error.code, "unavailable");
+    assert.doesNotMatch(JSON.stringify(failure), /private\.invalid/);
+    assert.ok(JSON.stringify(failure).length < 256);
+  }
+  raw = new Promise(() => {});
+  for (let id = 10; id < 14; id++) {
+    windowRequest(port, id);
+    runNextTimer();
+    assert.equal((await response(port, id)).error.code, "timeout");
+  }
+  windowRequest(port, 14);
+  assert.equal((await response(port, 14)).error.code, "unavailable");
+  assert.equal(calls, invalid.length + 4);
+});
+
+test("activation receipt uses the tab's current normal window despite denied window focus", async () => {
+  const rows = [normalWindow(14, true), normalWindow(20, false)];
+  const calls = [];
+  const {ports: [port]} = startWorker({
+    update(id, options) { calls.push(["activate", id, structuredClone(options)]); return {id, active: true, windowId: 20}; },
+  }, {
+    getAll: () => rows,
+    update(id, options) { calls.push(["focus", id, structuredClone(options)]); throw new Error("denied"); },
+  });
+  acknowledge(port);
+  windowRequest(port, 2);
+  const observed = (await response(port, 2)).result;
+  windowRequest(port, 3, "focus_window", {tab_id: 55});
+  assert.deepEqual((await response(port, 3)).result, {
+    tab_activated: true, window_focus_requested: false, window_key: observed.windows[1].key,
+  });
+  assert.deepEqual(calls, [["activate", 55, {active: true}], ["focus", 20, {focused: true}]]);
+});
+
+test("first-use receipts require an exact unpopulated normal window and omit popup identity", async () => {
+  let type = "popup";
+  let getCalls = 0;
+  const {ports: [port]} = startWorker({update: id => ({id, active: true, windowId: 20})}, {
+    get(id, options) {
+      getCalls++;
+      assert.equal(id, 20);
+      assert.deepEqual(structuredClone(options), {populate: false, windowTypes: ["normal"]});
+      return {id, type};
+    },
+    update: id => ({id}),
+    getAll: () => [normalWindow(20, false)],
+  });
+  acknowledge(port);
+  windowRequest(port, 2, "focus_window", {tab_id: 55});
+  assert.deepEqual((await response(port, 2)).result, {
+    tab_activated: true, window_focus_requested: true, window_key: null,
+  });
+  type = "normal";
+  windowRequest(port, 3, "focus_window", {tab_id: 55});
+  const key = (await response(port, 3)).result.window_key;
+  assert.equal(typeof key, "string");
+  windowRequest(port, 4);
+  assert.equal((await response(port, 4)).result.windows[0].key, key);
+  assert.equal(getCalls, 2);
+});
+
+test("reused windows during activation or the focus reply cannot receive the old lifetime's receipt", async () => {
+  let confirmTab;
+  let confirmWindow;
+  const {ports: [port], windowApi} = startWorker({
+    update: () => new Promise(resolve => { confirmTab = resolve; }),
+  }, {
+    getAll: () => [normalWindow(20, false)],
+    update: () => new Promise(resolve => { confirmWindow = resolve; }),
+  });
+  acknowledge(port);
+  for (const [index, when] of ["activating", "focusing"].entries()) {
+    windowRequest(port, 2 + index * 2);
+    const observed = await response(port, 2 + index * 2);
+    assert.ok(observed.result.windows[0].key);
+    windowRequest(port, 3 + index * 2, "focus_window", {tab_id: 55});
+    if (when === "activating") windowApi.onRemoved.emit(20);
+    confirmTab({id: 55, active: true, windowId: 20});
+    await new Promise(resolve => setImmediate(resolve));
+    if (when === "focusing") windowApi.onRemoved.emit(20);
+    windowApi.onCreated.emit(normalWindow(20, true));
+    confirmWindow({id: 20});
+    assert.deepEqual((await response(port, 3 + index * 2)).result, {
+      tab_activated: true, window_focus_requested: true, window_key: null,
+    });
+  }
+});
+
+test("a delayed exact lookup cannot revive a window absent from an intervening sample", async () => {
+  let resolveLookup;
+  const {ports: [port]} = startWorker({update: id => ({id, active: true, windowId: 20})}, {
+    get: () => new Promise(resolve => { resolveLookup = resolve; }),
+    update: id => ({id}),
+    getAll: () => [],
+  });
+  acknowledge(port);
+  windowRequest(port, 2, "focus_window", {tab_id: 55});
+  await new Promise(resolve => setImmediate(resolve));
+  windowRequest(port, 3);
+  assert.deepEqual((await response(port, 3)).result.windows, []);
+  resolveLookup(normalWindow(20, true));
+  assert.deepEqual((await response(port, 2)).result, {
+    tab_activated: true, window_focus_requested: true, window_key: null,
+  });
+});
 
 test("focus targets the exact live tab and uses its current window", async () => {
   const calls = [];
