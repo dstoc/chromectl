@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.2](https://github.com/dstoc/chromectl/compare/v0.1.1...v0.1.2) (2026-12-01)
+
+
+### Features
+
+* list synced Chrome tabs and open them locally ([#10](https://github.com/dstoc/chromectl/issues/10)) ([c3a9101](https://github.com/dstoc/chromectl/commit/c3a91010d236edaa5c8efe75d6e9954379e7bb5a))
+* observe Chrome window focus intervals and activation targets ([#9](https://github.com/dstoc/chromectl/issues/9)) ([12b85b5](https://github.com/dstoc/chromectl/commit/12b85b5d1f4795253de9786a5f4870f55732d68e))
+
 ## [0.1.1](https://github.com/dstoc/chromectl/compare/v0.1.0...v0.1.1) (2026-12-01)
 
 
