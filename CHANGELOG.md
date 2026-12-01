@@ -1,0 +1,11 @@
+# Changelog
+
+## 0.1.0 (2026-12-01)
+
+
+### Features
+
+* activate the exact live tab and request window focus ([#4](https://github.com/dstoc/chromectl/issues/4)) ([ee8b8f6](https://github.com/dstoc/chromectl/commit/ee8b8f66c5fb4bed8d40152d45d0332519fd50b7))
+* list live tabs across private profile connections ([#3](https://github.com/dstoc/chromectl/issues/3)) ([d8ef9b7](https://github.com/dstoc/chromectl/commit/d8ef9b7c7706dce3e3cb50ea61f17b3875c85078))
+* register the per-user Chrome native host and extension ([#2](https://github.com/dstoc/chromectl/issues/2)) ([072ef9c](https://github.com/dstoc/chromectl/commit/072ef9cd437235ba8b3cc8fda9cd50202415970e))
+* restore recently closed sessions with per-profile consent ([#5](https://github.com/dstoc/chromectl/issues/5)) ([ab33b71](https://github.com/dstoc/chromectl/commit/ab33b7168630d82324da0caaaf079a260c451833))
