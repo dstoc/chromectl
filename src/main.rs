@@ -1,31 +1,55 @@
 mod install;
 mod native;
+mod query;
+mod transport;
 
-use std::{env, ffi::OsStr, process::ExitCode};
+use std::{env, ffi::OsString, process::ExitCode};
 
-const HELP: &str = "Usage: chromectl install | --help | --version
+const HELP: &str = "Usage: chromectl install
+       chromectl [--profile PROFILE_ID] status [--json]
+       chromectl [--profile PROFILE_ID] tabs [--json]
+       chromectl --help | --version
 
-  install    Install the companion extension and register the native host for this user.";
+  install    Install the companion extension and register the native host for this user.
+  status     List connected Chrome profiles.
+  tabs       List live tabs in the connected profiles.";
 
-fn main() -> ExitCode {
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    let [arg] = args.as_slice() else {
-        eprintln!("{HELP}");
-        return ExitCode::from(2);
+fn usage() -> ExitCode {
+    eprintln!("{HELP}");
+    ExitCode::from(2)
+}
+
+fn run(args: &[OsString]) -> ExitCode {
+    let (profile, command) = match args {
+        [flag, id, rest @ ..] if flag == "--profile" => match id.to_str() {
+            Some(id) if !id.is_empty() => (Some(id), rest),
+            _ => return usage(),
+        },
+        _ => (None, args),
     };
-    let result = if arg == "--version" {
-        println!("chromectl {}", env!("CARGO_PKG_VERSION"));
-        Ok(())
-    } else if arg == "--help" {
-        println!("{HELP}");
-        Ok(())
-    } else if arg == "install" {
-        install::install()
-    } else if arg == OsStr::new(install::ORIGIN) {
-        native::run().map_err(Into::into)
-    } else {
-        eprintln!("{HELP}");
-        return ExitCode::from(2);
+    let (command, json) = match command {
+        [command] => (command.to_str(), false),
+        [command, flag] if flag == "--json" => (command.to_str(), true),
+        _ => return usage(),
+    };
+    if let Some(method @ ("tabs" | "status")) = command {
+        return query::run(method, profile, json);
+    }
+    if profile.is_some() || json {
+        return usage();
+    }
+    let result = match command {
+        Some("--version") => {
+            println!("chromectl {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        Some("--help") => {
+            println!("{HELP}");
+            Ok(())
+        }
+        Some("install") => install::install(),
+        Some(install::ORIGIN) => native::run().map_err(Into::into),
+        _ => return usage(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -34,4 +58,8 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn main() -> ExitCode {
+    run(&env::args_os().skip(1).collect::<Vec<_>>())
 }

@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "timeout",
+    "message": "The Chrome profile did not respond before the deadline."
+  },
+  "schema_version": 1
+}

@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "unavailable",
+    "message": "The Chrome profile could not complete the request."
+  },
+  "schema_version": 1
+}

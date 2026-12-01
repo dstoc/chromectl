@@ -13,7 +13,7 @@ function event() {
   };
 }
 
-function startWorker() {
+function startWorker(tabs = {}) {
   const timers = new Map();
   const ports = [];
   let nextTimer = 0;
@@ -35,7 +35,9 @@ function startWorker() {
     },
   };
   runInNewContext(worker, {
-    chrome: {runtime},
+    chrome: {runtime, tabs: {TAB_ID_NONE: -1, ...tabs}},
+    crypto: require("node:crypto").webcrypto,
+    TextEncoder,
     setTimeout(callback, delay) {
       const id = ++nextTimer;
       timers.set(id, {callback, delay});
@@ -96,4 +98,103 @@ test("invalid or missing acknowledgements close the port and reconnect", () => {
   runNextTimer();
   acknowledge(ports[2]);
   assert.equal(timers.size, 0);
+});
+
+function tab(id, overrides = {}) {
+  return {id, windowId: 10, url: "about:blank", title: "Example", active: false, ...overrides};
+}
+
+function request(port, id, cursor = null) {
+  port.onMessage.emit({id, protocol_version: 1, method: "tabs", params: {cursor}});
+}
+
+async function response(port, id) {
+  await new Promise((resolve) => setImmediate(resolve));
+  const reply = port.messages.find(message => message.id === id);
+  assert.ok(reply, `missing response for ${id}`);
+  assert.equal(reply.protocol_version, 1);
+  return reply;
+}
+
+test("pages preserve one query's exact rows while the browser changes", async () => {
+  const title = "ü".repeat(290_000);
+  let rows = [tab(9, {title}), tab(11, {title, lastAccessed: 1947.9}), tab(-1)];
+  let count = 0;
+  const {ports: [port], timers} = startWorker({query() { count++; return rows; }});
+  acknowledge(port);
+  request(port, 2);
+  const first = (await response(port, 2)).result;
+  assert.equal(first.tabs.length, 1);
+  assert.equal(first.tabs[0].tab_id, 9);
+  assert.equal(first.tabs[0].last_accessed_ms, null);
+  assert.ok(Buffer.byteLength(JSON.stringify(first)) < 1024 * 1024);
+  assert.equal(typeof first.next_cursor, "string");
+  rows[1].title = "modified";
+  rows = [tab(15)];
+  request(port, 3, first.next_cursor);
+  const second = (await response(port, 3)).result;
+  assert.equal(second.next_cursor, null);
+  assert.deepEqual(second.tabs, [{
+    tab_id: 11, window_id: 10, title, url: "about:blank", active: false, last_accessed_ms: 1947,
+  }]);
+  request(port, 4, first.next_cursor);
+  assert.equal((await response(port, 4)).error.code, "unavailable");
+  assert.equal(count, 1);
+  assert.equal(timers.size, 0);
+});
+
+test("concurrent queries reply to their own callers and omit Chrome diagnostics", async () => {
+  const pending = [];
+  const {ports: [port]} = startWorker({query: () => new Promise(resolve => pending.push(resolve))});
+  acknowledge(port);
+  request(port, 2);
+  request(port, 3);
+  await new Promise(resolve => setImmediate(resolve));
+  pending[1]([tab(33)]);
+  pending[0]([tab(0)]);
+  assert.equal((await response(port, 3)).result.tabs[0].tab_id, 33);
+  assert.equal((await response(port, 2)).error.code, "unavailable");
+
+  const broken = startWorker({query() { throw new Error("https://sensitive.invalid/"); }}).ports[0];
+  acknowledge(broken);
+  request(broken, 10);
+  const failure = await response(broken, 10);
+  assert.equal(failure.error.code, "unavailable");
+  assert.doesNotMatch(JSON.stringify(failure), /sensitive/);
+});
+
+test("expired cursors and disconnected profile connections release cached rows", async () => {
+  const title = "a".repeat(600_000);
+  const fixture = startWorker({query: () => [tab(1, {title}), tab(2, {title})]});
+  const [port] = fixture.ports;
+  acknowledge(port);
+  request(port, 2);
+  const cursor = (await response(port, 2)).result.next_cursor;
+  fixture.runNextTimer();
+  request(port, 3, cursor);
+  assert.equal((await response(port, 3)).error.code, "unavailable");
+  request(port, 4);
+  const nextCursor = (await response(port, 4)).result.next_cursor;
+  port.onDisconnect.emit();
+  fixture.runNextTimer();
+  const replacement = fixture.ports[1];
+  acknowledge(replacement);
+  request(replacement, 5, nextCursor);
+  assert.equal((await response(replacement, 5)).error.code, "unavailable");
+  assert.equal(fixture.timers.size, 0);
+});
+
+test("slow queries time out and oversize rows return a bounded error", async () => {
+  const slow = startWorker({query: () => new Promise(() => {})});
+  const [port] = slow.ports;
+  acknowledge(port);
+  request(port, 2);
+  slow.runNextTimer();
+  assert.equal((await response(port, 2)).error.code, "timeout");
+  const huge = startWorker({query: () => [tab(1, {title: "界".repeat(360_000)})]}).ports[0];
+  acknowledge(huge);
+  request(huge, 2);
+  const reply = await response(huge, 2);
+  assert.equal(reply.error.code, "unavailable");
+  assert.ok(JSON.stringify(reply).length < 256);
 });

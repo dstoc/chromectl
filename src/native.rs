@@ -52,9 +52,9 @@ struct HelloParams {
     version_name: String,
 }
 
-fn serve(input: &mut impl Read, output: &mut impl Write) -> io::Result<()> {
+fn handshake(input: &mut impl Read, output: &mut impl Write) -> io::Result<bool> {
     let Some(hello) = read_frame::<Hello>(input)? else {
-        return Ok(());
+        return Ok(false);
     };
     if hello.protocol_version != PROTOCOL_VERSION
         || hello.method != "hello"
@@ -70,14 +70,16 @@ fn serve(input: &mut impl Read, output: &mut impl Write) -> io::Result<()> {
             "result": {"connected": true}
         }),
     )?;
-    if read_frame::<serde_json::Value>(input)?.is_some() {
-        return Err(invalid("unexpected message after handshake"));
-    }
-    Ok(())
+    Ok(true)
 }
 
 pub fn run() -> io::Result<()> {
-    serve(&mut io::stdin().lock(), &mut io::stdout().lock())
+    use std::os::fd::AsFd;
+    let mut input = std::fs::File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    if handshake(&mut input, &mut io::stdout().lock())? {
+        crate::transport::serve(&mut input)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -98,11 +100,13 @@ mod tests {
     #[test]
     fn acknowledges_the_request_id_and_exits_on_eof() {
         let mut reply = Vec::new();
-        serve(
-            &mut hello(1, env!("CARGO_PKG_VERSION")).as_slice(),
-            &mut reply,
-        )
-        .unwrap();
+        assert!(
+            handshake(
+                &mut hello(1, env!("CARGO_PKG_VERSION")).as_slice(),
+                &mut reply,
+            )
+            .unwrap()
+        );
         let mut input = reply.as_slice();
         let ack = read_frame::<Value>(&mut input).unwrap().unwrap();
         assert_eq!(
@@ -110,7 +114,7 @@ mod tests {
             json!({"protocol_version":1,"id":73,"result":{"connected":true}})
         );
         assert!(input.is_empty());
-        assert!(serve(&mut &[][..], &mut reply).is_ok());
+        assert!(!handshake(&mut &[][..], &mut reply).unwrap());
     }
 
     #[test]
@@ -142,18 +146,11 @@ mod tests {
     }
 
     #[test]
-    fn rejects_wrong_version_and_repeated_handshake() {
+    fn rejects_wrong_versions() {
         let mut output = Vec::new();
         for bytes in [hello(2, env!("CARGO_PKG_VERSION")), hello(1, "unmatched")] {
-            assert!(serve(&mut bytes.as_slice(), &mut output).is_err());
+            assert!(handshake(&mut bytes.as_slice(), &mut output).is_err());
             assert!(output.is_empty());
         }
-        let repeated = hello(1, env!("CARGO_PKG_VERSION")).repeat(2);
-        assert!(serve(&mut repeated.as_slice(), &mut output).is_err());
-        assert!(
-            read_frame::<Value>(&mut output.as_slice())
-                .unwrap()
-                .is_some()
-        );
     }
 }

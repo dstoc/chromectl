@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "tabs": [
+    {
+      "profile_id": "ea844e5242d0e60c2f1e08e3bc82b323",
+      "profile_label": null,
+      "tab_ref": "ea844e5242d0e60c2f1e08e3bc82b323.7",
+      "window_id": 1,
+      "tab_id": 7,
+      "title": "Reference",
+      "url": "about:blank",
+      "active": true,
+      "last_accessed_ms": 1234
+    }
+  ],
+  "warnings": [
+    {
+      "profile_id": "d3a61272cddb8eebed9ecb43513dd363",
+      "code": "timeout",
+      "message": "The Chrome profile did not respond before the deadline."
+    }
+  ]
+}
