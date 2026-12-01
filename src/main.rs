@@ -31,7 +31,9 @@ fn run(args: &[OsString]) -> ExitCode {
     if let [command, reference, flags @ ..] = args
         && matches!(command.to_str(), Some("focus" | "restore"))
     {
-        if !flags.is_empty() && !matches!(flags, [flag] if flag == "--json") {
+        if (command == "restore" && reference == "--json")
+            || (!flags.is_empty() && !matches!(flags, [flag] if flag == "--json"))
+        {
             return usage();
         }
         return match reference.to_str() {

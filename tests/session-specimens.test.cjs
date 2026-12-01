@@ -14,7 +14,7 @@ function verify(name, actual) {
 test('invalid recent and restore commands print the usage text on stderr', () => {
   const binary = process.env.CHROMECTL_TEST_BINARY ||
     resolve(process.env.CARGO_TARGET_DIR || 'target', 'debug', 'chromectl');
-  for (const args of [['restore'], ['restore', 'a', 'b'], ['recent', '--other']]) {
+  for (const args of [['restore'], ['restore', '--json'], ['restore', 'a', 'b'], ['recent', '--other']]) {
     const out = spawnSync(binary, args, {env: {}, encoding: 'utf8', timeout: 4500});
     assert.equal(out.status, 2);
     assert.equal(out.stdout, '');
