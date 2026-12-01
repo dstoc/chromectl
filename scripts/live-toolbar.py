@@ -61,30 +61,51 @@ class ChromeUI:
             time.sleep(0.1)
         raise AssertionError(f"Missing {label}; disposable controls: {dict(evidence)}")
 
-    def reload_extension(self):
+    def web_control(self, label, element_id):
         evidence = set()
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
-            for name, _, node, document in self.controls():
-                if not document or name != "Reload":
+            for name, role, node, document in self.controls():
+                if not document or name != label:
                     continue
                 attributes = dict(a.split(":", 1) for a in node.getAttributes() if ":" in a)
-                button_id = attributes.get("id", "")
-                associated = "chromectl" in (node.description or "").lower()
+                control_id = attributes.get("id", "")
                 showing = node.getState().contains(pyatspi.STATE_SHOWING)
-                actions = node.queryAction()
-                names = [actions.getName(i) for i in range(actions.nActions)]
-                evidence.add((button_id, associated, showing, tuple(names)))
-                # Chrome's unpacked-extension Reload and the browser's page Reload
-                # share an accessible name. The WebUI gives its button this ID.
-                if button_id != "dev-reload-button" or not showing:
-                    continue
-                for i, action in enumerate(names):
-                    if action in {"press", "click", "doDefault"} and actions.doAction(i):
-                        print(f"Activated the visible unpacked extension Reload control ({action}).", flush=True)
-                        return
+                evidence.add((control_id, role, showing))
+                if control_id == element_id and showing:
+                    return node
             time.sleep(0.1)
-        raise AssertionError(f"Missing actionable unpacked-extension Reload button: {sorted(evidence)}")
+        raise AssertionError(f"Missing visible {element_id} control: {sorted(evidence)}")
+
+    def activate(self, node):
+        actions = node.queryAction()
+        names = [actions.getName(i) for i in range(actions.nActions)]
+        for i, action in enumerate(names):
+            if action in {"press", "click", "check", "toggle", "doDefault"} and actions.doAction(i):
+                return action
+        raise AssertionError(f"No default activation for {node.name}: {names}")
+
+    def enable_developer_mode(self):
+        # A command-line extension becomes an ordinary unpacked extension on
+        # its first UI reload. Chrome requires Developer mode for the latter.
+        toggle = self.web_control("Developer mode", "devMode")
+
+        def enabled():
+            state = toggle.getState()
+            return state.contains(pyatspi.STATE_CHECKED) or state.contains(pyatspi.STATE_PRESSED)
+
+        before = enabled()
+        if not before:
+            self.activate(toggle)
+        wait_for(enabled, "Chrome's Developer mode toggle stayed off")
+        print(f"Disposable profile Developer mode was {'on' if before else 'off'} and is now on.", flush=True)
+
+    def reload_extension(self):
+        # Chrome also has a native page Reload command. Select the WebUI's
+        # extension-specific button by its accessible role, name and HTML ID.
+        node = self.web_control("Reload", "dev-reload-button")
+        action = self.activate(node)
+        print(f"Activated the visible unpacked extension Reload control ({action}).", flush=True)
 
 
 def exercise(f):
@@ -153,6 +174,8 @@ def exercise(f):
     details = f"chrome://extensions/?id={extension_id}"
     f.desktop.navigate(details)
     wait_for(lambda: any(row["url"] == details for row in f.tabs()), "Missing extension details")
+    ui.enable_developer_mode()
+    f.error("permission_denied", "--profile", profile, "recent", "--json")
     old_host = sessions["helpers"]["find_host"](browser, f.cli)
     try:
         ui.reload_extension()
