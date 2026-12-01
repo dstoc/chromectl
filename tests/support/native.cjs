@@ -3,7 +3,6 @@ const { execFile, execFileSync, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const { tmpdir, endianness } = require('node:os');
 const { join, resolve } = require('node:path');
-const { setTimeout: delay } = require('node:timers/promises');
 
 const binary = process.env.CHROMECTL_TEST_BINARY ||
   resolve(process.env.CARGO_TARGET_DIR || 'target', 'debug', 'chromectl');
@@ -101,16 +100,13 @@ function sandbox(t) {
       }
     })();
     pump.catch(() => {}); // close() reports assertion failures from this peer.
-    for (let attempt = 0; attempt < 50; attempt++) {
-      const now = await cli(['status', '--json']);
-      const added = now.profiles.filter(p => !before.profiles.some(old => old.profile_id === p.profile_id));
-      if (added.length === 1) return Object.assign(host, {id: added[0].profile_id});
-      await delay(10);
-    }
-    assert.fail('Native host acknowledged hello but did not appear in status');
+    const now = await cli(['status', '--json']);
+    const added = now.profiles.filter(p => !before.profiles.some(old => old.profile_id === p.profile_id));
+    assert.equal(added.length, 1, 'Acknowledged host must already be reachable');
+    return Object.assign(host, {id: added[0].profile_id});
   }
 
-  return {cli, profile};
+  return {cli, profile, env};
 }
 
-module.exports = {page, sandbox, tab};
+module.exports = {binary, origin, send, frames, page, sandbox, tab};
