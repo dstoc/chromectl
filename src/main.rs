@@ -8,7 +8,7 @@ mod transport;
 mod windows;
 
 use clap::{Arg, ArgAction, Command, builder::NonEmptyStringValueParser, error::ErrorKind};
-use std::{env, ffi::OsString, process::ExitCode};
+use std::{env, process::ExitCode};
 
 fn cli() -> Command {
     let json = Arg::new("json")
@@ -16,11 +16,9 @@ fn cli() -> Command {
         .action(ArgAction::SetTrue)
         .help("Write the result as JSON");
     let query = |name, about| Command::new(name).about(about).arg(json.clone());
-    // v1 actions take the reference first. Clap normally shows options first in usage.
-    let action = |name, about, usage, value, source| {
+    let action = |name, about, value, source| {
         Command::new(name)
             .about(about)
-            .override_usage(usage)
             .arg(
                 Arg::new("reference")
                     .value_name(value)
@@ -33,7 +31,6 @@ fn cli() -> Command {
             )
     };
     Command::new("chromectl")
-        .no_binary_name(true)
         .bin_name("chromectl")
         .version(env!("CARGO_PKG_VERSION"))
         .about(env!("CARGO_PKG_DESCRIPTION"))
@@ -44,7 +41,7 @@ fn cli() -> Command {
                 .long("profile")
                 .value_name("PROFILE_ID")
                 .help("Select one connected profile for status, tabs, recent, or synced-tabs")
-                .allow_hyphen_values(true)
+                .global(true)
                 .value_parser(NonEmptyStringValueParser::new()),
         )
         .subcommand(
@@ -62,7 +59,6 @@ fn cli() -> Command {
             action(
                 "focus",
                 "Activate a tab and request focus for its window",
-                "chromectl focus <TAB_REF> [--window-receipt --json | --json]",
                 "TAB_REF",
                 "Tab reference from chromectl tabs",
             )
@@ -70,8 +66,7 @@ fn cli() -> Command {
                 Arg::new("window-receipt")
                     .long("window-receipt")
                     .action(ArgAction::SetTrue)
-                    .requires("json")
-                    .help("Include the containing window reference. Follow with --json"),
+                    .help("Include the reference for the window containing the activated tab"),
             ),
         )
         .subcommand(query(
@@ -81,7 +76,6 @@ fn cli() -> Command {
         .subcommand(action(
             "restore",
             "Reopen a recently closed tab or window in its original profile",
-            "chromectl restore <SESSION_REF> [--json]",
             "SESSION_REF",
             "Session reference from chromectl recent",
         ))
@@ -92,63 +86,20 @@ fn cli() -> Command {
         .subcommand(action(
             "open-synced",
             "Open a synced page in the local profile that listed it",
-            "chromectl open-synced <SYNCED_TAB_REF> [--json]",
             "SYNCED_TAB_REF",
             "Synced tab reference from chromectl synced-tabs",
         ))
 }
 
-fn run(mut args: Vec<OsString>) -> ExitCode {
-    if matches!(args.as_slice(), [origin] if origin == install::ORIGIN) {
+fn main() -> ExitCode {
+    // Chrome passes its extension origin as the only argument to the native host.
+    if env::args_os().skip(1).eq([install::ORIGIN]) {
         return finish(native::run().map_err(Into::into));
     }
 
     let mut cli = cli();
-    // v1 treats a flag-looking first action operand as an opaque reference.
-    // Reserve the help flags for Clap and pass other such values after its separator.
-    if let [command, reference, ..] = args.as_slice()
-        && let Some(command @ ("focus" | "restore" | "open-synced")) = command.to_str()
-        && reference.as_encoded_bytes().starts_with(b"-")
-        && reference != "--help"
-        && reference != "-h"
-    {
-        if (command == "focus" && reference == "--window-receipt")
-            || (command != "focus" && reference == "--json")
-        {
-            cli.find_subcommand_mut(command)
-                .unwrap()
-                .error(
-                    ErrorKind::MissingRequiredArgument,
-                    "pass the reference immediately after the command",
-                )
-                .exit();
-        }
-        let reference = args.remove(1);
-        args.push("--".into());
-        args.push(reference);
-    } else if args.last().is_some_and(|arg| arg == "--") {
-        cli.error(ErrorKind::UnknownArgument, "unexpected trailing '--'")
-            .exit();
-    }
-
-    let matches = match cli.try_get_matches_from_mut(&args) {
-        Ok(matches) => matches,
-        Err(err) if err.kind() == ErrorKind::DisplayVersion && args.len() != 1 => cli
-            .error(
-                ErrorKind::ArgumentConflict,
-                "use the version flag on its own",
-            )
-            .exit(),
-        Err(err) => err.exit(),
-    };
+    let matches = cli.get_matches_mut();
     let profile = matches.get_one::<String>("profile").map(String::as_str);
-    if profile.is_some() && args[0] != "--profile" {
-        cli.error(
-            ErrorKind::InvalidValue,
-            "pass the profile ID as a separate argument after --profile",
-        )
-        .exit();
-    }
     let (command, options) = matches.subcommand().expect("a subcommand is required");
     match command {
         "status" | "tabs" | "recent" | "synced-tabs" => {
@@ -167,19 +118,10 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
             .exit(),
         "windows" => query::run("windows", None, true),
         "install" => finish(install::install()),
-        "focus" => {
-            let receipt = options.get_flag("window-receipt");
-            if receipt && options.index_of("window-receipt") > options.index_of("json") {
-                cli.find_subcommand_mut("focus")
-                    .unwrap()
-                    .error(
-                        ErrorKind::ArgumentConflict,
-                        "pass --window-receipt before --json",
-                    )
-                    .exit();
-            }
-            focus::run(options.get_one::<String>("reference").unwrap(), receipt)
-        }
+        "focus" => focus::run(
+            options.get_one::<String>("reference").unwrap(),
+            options.get_flag("window-receipt"),
+        ),
         "restore" => sessions::restore(options.get_one::<String>("reference").unwrap()),
         "open-synced" => synced::open(options.get_one::<String>("reference").unwrap()),
         _ => unreachable!("Clap validated the subcommand"),
@@ -194,8 +136,4 @@ fn finish(result: Result<(), Box<dyn std::error::Error>>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-fn main() -> ExitCode {
-    run(env::args_os().skip(1).collect())
 }
