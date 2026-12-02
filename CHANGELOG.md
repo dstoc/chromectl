@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.5](https://github.com/dstoc/chromectl/compare/v0.1.4...v0.1.5) (2026-12-02)
+
+
+### Features
+
+* use standard Clap help and argument parsing ([#17](https://github.com/dstoc/chromectl/issues/17)) ([4213a7d](https://github.com/dstoc/chromectl/commit/4213a7d6382b9b2c913628029bfca492436aaa16))
+
 ## [0.1.4](https://github.com/dstoc/chromectl/compare/v0.1.3...v0.1.4) (2026-12-01)
 
 
