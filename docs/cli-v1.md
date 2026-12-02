@@ -1,10 +1,12 @@
 # CLI contract, schema version 1
 
+Run `chromectl --help`, `chromectl -h`, or `chromectl help` to list commands. For one command, use `chromectl help focus` or `chromectl focus --help`. Help prints to stdout and exits 0. Subcommand options can go before or after the reference. To pass a reference that begins with a hyphen, put `--` immediately before it.
+
 Run `chromectl status --json` to discover live profile connections. An empty `profiles` array with exit 0 means that no profiles are connected. Each profile has a `profile_id` and a nullable `profile_label`. The ID identifies the current connection. It changes on reconnect. The extension does not persist a profile identifier or read Chrome's profile directories.
 
 Run `chromectl status` for human-readable upgrade diagnostics, or `chromectl --profile PROFILE_ID status` for one profile. A host that reports its version has already checked that the connected extension reports the same package version. When the running version is older than the CLI, status writes both versions and the profile ID to stderr. Run `chromectl install`, then choose **Reload** on the chromectl extension in each participating Chrome profile. A connection whose version cannot be verified gets a version-unavailable note. JSON commands keep their existing results, warnings and exit codes.
 
-Run `chromectl tabs --json` for one snapshot of all connected profiles. To select a profile, run `chromectl --profile PROFILE_ID tabs --json`. A successful response contains `schema_version`, `tabs`, and `warnings`. Each tab has these fields.
+Run `chromectl tabs --json` for one snapshot of all connected profiles. To select a profile, run `chromectl --profile PROFILE_ID tabs --json` or `chromectl tabs --json --profile PROFILE_ID`. A successful response contains `schema_version`, `tabs`, and `warnings`. Each tab has these fields.
 
 | Field | Value |
 | --- | --- |
@@ -47,7 +49,7 @@ Use `window_ref` to identify the same window across observations on one connecti
 
 These observations describe events delivered to the Chrome extension. The compositor has its own event stream. A consumer learning a browser-to-desktop association needs evidence that both observations refer to the same focus interval. Matching titles, matching endpoints, or a Chrome focus-request acknowledgement cannot establish that association. Treat warnings, gaps, conflicting focus claims and changes of generation as insufficient evidence.
 
-Use `chromectl focus TAB_REF --window-receipt --json` when the caller needs the window containing the activated tab. The result includes the existing activation and focus-request outcomes plus `activated_window_ref`. The worker gets the window ID from Chrome’s exact tab activation reply. A caller can compare the returned reference with a previously observed window even if the tab moved after listing. A null reference means the worker could not establish the containing normal window’s lifetime. Chrome’s `window_focus_requested` result describes the window-focus request separately.
+Use `chromectl focus TAB_REF --window-receipt --json` when the caller needs the window containing the activated tab. Focus always writes JSON, so `chromectl focus --window-receipt TAB_REF` gives the same result. The result includes the existing activation and focus-request outcomes plus `activated_window_ref`. The worker gets the window ID from Chrome’s exact tab activation reply. A caller can compare the returned reference with a previously observed window even if the tab moved after listing. A null reference means the worker could not establish the containing normal window’s lifetime. Chrome’s `window_focus_requested` result describes the window-focus request separately.
 
 ## List and restore recently closed entries
 

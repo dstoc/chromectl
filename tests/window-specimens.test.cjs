@@ -66,9 +66,10 @@ test('windows and opt-in focus receipts share window identity within one connect
   dimensions = {width: 1280, height: 720};
   assert.deepEqual(normalize(await cli(windows)), specimen('windows-with-dimensions'));
 
-  const {tabs} = await cli(['--profile', host.id, 'tabs', '--json']);
+  const {tabs} = await cli(['tabs', '--json', '--profile', host.id]);
   const action = ['focus', tabs[0].tab_ref, '--window-receipt', '--json'];
   const receipt = await cli(action);
+  assert.deepEqual(await cli(['focus', '--window-receipt', tabs[0].tab_ref]), receipt);
   const newlyContainingWindow = snapshot.profiles.find(p => p.profile_id === host.id).windows[1];
   assert.equal(receipt.activated_window_ref, newlyContainingWindow.window_ref);
   assert.deepEqual({...receipt, activated_window_ref: refs.get(receipt.activated_window_ref)},

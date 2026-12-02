@@ -1,21 +1,20 @@
-Usage: chromectl install
-       chromectl [--profile PROFILE_ID] status [--json]
-       chromectl [--profile PROFILE_ID] tabs [--json]
-       chromectl windows --json
-       chromectl focus TAB_REF [--json]
-       chromectl focus TAB_REF --window-receipt --json
-       chromectl [--profile PROFILE_ID] recent [--json]
-       chromectl restore SESSION_REF [--json]
-       chromectl [--profile PROFILE_ID] synced-tabs [--json]
-       chromectl open-synced SYNCED_TAB_REF [--json]
-       chromectl --help | --version
+Local command-line access to Chrome through a companion extension
 
-  install    Install the companion extension and register the native host for this user.
-  status     List connected Chrome profiles.
-  tabs       List live tabs in the connected profiles.
-  windows    Observe normal Chrome windows and their focus state.
-  focus      Activate the selected tab and request focus for its window.
-  recent     List recently closed tabs and windows from opted-in profiles.
-  restore    Reopen the selected tab or whole window in its original profile.
-  synced-tabs  List tabs synced from other devices.
-  open-synced  Open the selected synced page in the issuing local profile.
+Usage: chromectl [OPTIONS] <COMMAND>
+
+Commands:
+  install      Install the extension and register the native host for this user
+  status       List connected Chrome profiles
+  tabs         List live tabs in connected profiles
+  windows      Observe normal Chrome windows and their focus state
+  focus        Activate a tab and request focus for its window
+  recent       List recently closed tabs and windows in opted-in profiles
+  restore      Reopen a recently closed tab or window in its original profile
+  synced-tabs  List tabs synced from other devices in opted-in profiles
+  open-synced  Open a synced page in the local profile that listed it
+  help         Print this message or the help of the given subcommand(s)
+
+Options:
+      --profile <PROFILE_ID>  Select one connected profile for status, tabs, recent, or synced-tabs
+  -h, --help                  Print help
+  -V, --version               Print version

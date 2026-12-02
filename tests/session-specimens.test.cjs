@@ -2,9 +2,9 @@ const assert = require('node:assert/strict');
 const {spawnSync} = require('node:child_process');
 const {randomUUID} = require('node:crypto');
 const {readFileSync} = require('node:fs');
-const {join, resolve} = require('node:path');
+const {join} = require('node:path');
 const test = require('node:test');
-const {page, sandbox, tab} = require('./support/native.cjs');
+const {binary, page, sandbox, tab} = require('./support/native.cjs');
 
 const fixture = name => readFileSync(join(__dirname, '..', 'fixtures', 'v1', name), 'utf8');
 function verify(name, actual) {
@@ -12,13 +12,12 @@ function verify(name, actual) {
 }
 
 test('invalid recent and restore commands print the usage text on stderr', () => {
-  const binary = process.env.CHROMECTL_TEST_BINARY ||
-    resolve(process.env.CARGO_TARGET_DIR || 'target', 'debug', 'chromectl');
   for (const args of [['restore'], ['restore', '--json'], ['restore', 'a', 'b'], ['recent', '--other']]) {
     const out = spawnSync(binary, args, {env: {}, encoding: 'utf8', timeout: 4500});
     assert.equal(out.status, 2);
     assert.equal(out.stdout, '');
-    assert.equal(out.stderr, fixture('help.txt'));
+    assert.match(out.stderr, /^error:/);
+    assert.ok(out.stderr.includes('Usage: chromectl ' + args[0]));
   }
 });
 
